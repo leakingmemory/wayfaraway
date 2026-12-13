@@ -24,8 +24,19 @@ pkg_check_modules(XKB       REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN    REQUIRED IMPORTED_TARGET pixman-1)
 pkg_check_modules(PANGO     REQUIRED IMPORTED_TARGET pangocairo cairo)
 pkg_check_modules(RSVG      REQUIRED IMPORTED_TARGET librsvg-2.0)
-pkg_check_modules(FREERDP   REQUIRED IMPORTED_TARGET freerdp3 freerdp-server3 winpr3)
 pkg_check_modules(PAM       REQUIRED IMPORTED_TARGET pam)
+
+# FreeRDP 3 with its server library and channels. Some packages (FreeBSD's,
+# for one) leave the server library out; for those, a FreeRDP source tree can
+# be built statically into wayfaraway instead.
+option(WAYFARAWAY_BUNDLED_FREERDP "Build FreeRDP statically from WAYFARAWAY_FREERDP_SOURCE_DIR" OFF)
+if(WAYFARAWAY_BUNDLED_FREERDP)
+    include(cmake/BundledFreeRDP.cmake)
+else()
+    pkg_check_modules(FREERDP REQUIRED IMPORTED_TARGET freerdp3 freerdp-server3 winpr3)
+    add_library(wayfaraway_freerdp INTERFACE)
+    target_link_libraries(wayfaraway_freerdp INTERFACE PkgConfig::FREERDP)
+endif()
 
 option(WAYFARAWAY_AUDIO "Bridge RDP audio and microphone through PipeWire" ON)
 if(WAYFARAWAY_AUDIO)
@@ -87,7 +98,7 @@ target_link_libraries(wayfaraway PRIVATE
     PkgConfig::PIXMAN
     PkgConfig::PANGO
     PkgConfig::RSVG
-    PkgConfig::FREERDP
+    wayfaraway_freerdp
     PkgConfig::PAM
     OpenSSL::Crypto
 )

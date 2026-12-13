@@ -83,6 +83,22 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
+Some FreeRDP packages, FreeBSD's among them, leave out the server library.
+In that case, build FreeRDP into wayfaraway from a FreeRDP 3 source tree:
+
+```sh
+cmake -S . -B build -G Ninja -DWAYFARAWAY_BUNDLED_FREERDP=ON \
+    -DWAYFARAWAY_FREERDP_SOURCE_DIR=/path/to/FreeRDP-3.34.2
+```
+
+That builds a trimmed FreeRDP while configuring: static libraries with the
+server side only and no optional dependencies beyond OpenSSL. It is linked
+into the `wayfaraway` binary, so nothing extra is installed. It takes a
+couple of minutes the first time and is only rebuilt when the source tree
+or its options change. Nothing is downloaded, so it works in builds without
+network access, such as poudriere. Security fixes in FreeRDP then reach
+wayfaraway only when it is rebuilt against a newer FreeRDP release.
+
 ## Setup
 
 1. **TLS certificate.** RDP is TLS-only. NLA is off because authentication
