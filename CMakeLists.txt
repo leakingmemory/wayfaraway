@@ -24,7 +24,30 @@ pkg_check_modules(XKB       REQUIRED IMPORTED_TARGET xkbcommon)
 pkg_check_modules(PIXMAN    REQUIRED IMPORTED_TARGET pixman-1)
 pkg_check_modules(PANGO     REQUIRED IMPORTED_TARGET pangocairo cairo)
 pkg_check_modules(RSVG      REQUIRED IMPORTED_TARGET librsvg-2.0)
-pkg_check_modules(PAM       REQUIRED IMPORTED_TARGET pam)
+
+# PAM. Linux-PAM has a pkg-config file; OpenPAM, FreeBSD's, doesn't.
+pkg_check_modules(PAM QUIET IMPORTED_TARGET pam)
+add_library(wayfaraway_pam INTERFACE)
+if(PAM_FOUND)
+    target_link_libraries(wayfaraway_pam INTERFACE PkgConfig::PAM)
+else()
+    find_path(PAM_INCLUDE_DIR security/pam_appl.h)
+    find_library(PAM_LIBRARY pam)
+    if(NOT PAM_INCLUDE_DIR OR NOT PAM_LIBRARY)
+        message(FATAL_ERROR "PAM not found")
+    endif()
+    target_include_directories(wayfaraway_pam INTERFACE ${PAM_INCLUDE_DIR})
+    target_link_libraries(wayfaraway_pam INTERFACE ${PAM_LIBRARY})
+endif()
+
+# inotify is in libc on Linux and FreeBSD 15; older FreeBSD has libinotify.
+include(CheckCXXSymbolExists)
+check_cxx_symbol_exists(inotify_init1 sys/inotify.h WAYFARAWAY_LIBC_INOTIFY)
+add_library(wayfaraway_inotify INTERFACE)
+if(NOT WAYFARAWAY_LIBC_INOTIFY)
+    pkg_check_modules(INOTIFY REQUIRED IMPORTED_TARGET libinotify)
+    target_link_libraries(wayfaraway_inotify INTERFACE PkgConfig::INOTIFY)
+endif()
 
 # FreeRDP 3 with its server library and channels. Some packages (FreeBSD's,
 # for one) leave the server library out; for those, a FreeRDP source tree can
@@ -99,7 +122,8 @@ target_link_libraries(wayfaraway PRIVATE
     PkgConfig::PANGO
     PkgConfig::RSVG
     wayfaraway_freerdp
-    PkgConfig::PAM
+    wayfaraway_pam
+    wayfaraway_inotify
     OpenSSL::Crypto
 )
 
