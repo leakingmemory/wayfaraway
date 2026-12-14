@@ -42,7 +42,7 @@ private:
 
     bool m_busy = false;
     ResultCallback m_callback;
-    std::jthread m_worker;
+    std::thread m_worker;
 
     std::mutex m_mutex;
     bool m_result_success = false;

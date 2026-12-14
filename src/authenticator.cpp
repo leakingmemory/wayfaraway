@@ -90,7 +90,7 @@ void Authenticator::authenticate(std::string password, ResultCallback callback)
 
     m_busy = true;
     m_callback = std::move(callback);
-    m_worker = std::jthread([this, password = std::move(password)]() mutable { run(std::move(password)); });
+    m_worker = std::thread([this, password = std::move(password)]() mutable { run(std::move(password)); });
 }
 
 void Authenticator::run(std::string password)

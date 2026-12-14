@@ -1,9 +1,7 @@
 #include "lock_screen.hpp"
 
-#include <chrono>
 #include <cstring>
 #include <ctime>
-#include <format>
 
 #include <pango/pangocairo.h>
 
@@ -52,16 +50,26 @@ void rounded_rect(cairo_t* cr, double x, double y, double w, double h, double r)
     cairo_close_path(cr);
 }
 
+// localtime_r rather than std::chrono::zoned_time: libc++ only has the
+// latter when built with a time zone database, which FreeBSD's isn't.
+std::string local_time_text(const char* format)
+{
+    const std::time_t now = std::time(nullptr);
+    std::tm local{};
+    char text[64];
+    if (!localtime_r(&now, &local) || std::strftime(text, sizeof(text), format, &local) == 0)
+        return {};
+    return text;
+}
+
 std::string clock_text()
 {
-    auto now = std::chrono::zoned_time{ std::chrono::current_zone(), std::chrono::system_clock::now() };
-    return std::format("{:%H:%M}", now);
+    return local_time_text("%H:%M");
 }
 
 std::string date_text()
 {
-    auto now = std::chrono::zoned_time{ std::chrono::current_zone(), std::chrono::system_clock::now() };
-    return std::format("{:%A, %e %B}", now);
+    return local_time_text("%A, %e %B");
 }
 
 constexpr std::size_t max_password_length = 512;
