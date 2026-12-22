@@ -116,6 +116,26 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_compile_options(wayfaraway PRIVATE -Wno-pedantic)
 endif()
 
+# FreeBSD: only root can read the password hashes and pam_unix has no helper
+# for unprivileged callers, so the lock screen checks passwords through a
+# small setuid helper instead of PAM. See src/chkpwd/wayfaraway-chkpwd.c.
+if(CMAKE_SYSTEM_NAME STREQUAL "FreeBSD")
+    set(WAYFARAWAY_CHKPWD_DEFAULT ON)
+else()
+    set(WAYFARAWAY_CHKPWD_DEFAULT OFF)
+endif()
+option(WAYFARAWAY_CHKPWD "Check passwords with the setuid helper wayfaraway-chkpwd instead of PAM"
+    ${WAYFARAWAY_CHKPWD_DEFAULT})
+if(WAYFARAWAY_CHKPWD)
+    enable_language(C)
+    add_executable(wayfaraway-chkpwd src/chkpwd/wayfaraway-chkpwd.c)
+    set_target_properties(wayfaraway-chkpwd PROPERTIES C_STANDARD 11 C_STANDARD_REQUIRED ON)
+    target_compile_options(wayfaraway-chkpwd PRIVATE -Wall -Wextra -Wpedantic)
+    target_link_libraries(wayfaraway-chkpwd PRIVATE crypt)
+    target_compile_definitions(wayfaraway PRIVATE
+        WAYFARAWAY_CHKPWD_PATH="${CMAKE_INSTALL_FULL_LIBEXECDIR}/wayfaraway-chkpwd")
+endif()
+
 target_link_libraries(wayfaraway PRIVATE
     PkgConfig::WLROOTS
     PkgConfig::WAYLAND
@@ -264,6 +284,11 @@ function(wayfaraway_install_config source destination name)
 endfunction()
 
 install(TARGETS wayfaraway RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+if(WAYFARAWAY_CHKPWD)
+    # Installed without the setuid bit: making it setuid root is left to the
+    # package (or the admin), see the README.
+    install(TARGETS wayfaraway-chkpwd RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+endif()
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/wayfaraway.pam
     DESTINATION ${WAYFARAWAY_PAM_DIR}
     RENAME wayfaraway)

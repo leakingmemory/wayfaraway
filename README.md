@@ -119,6 +119,22 @@ wayfaraway only when it is rebuilt against a newer FreeRDP release.
    the install prefix, because that is the only place PAM looks. Override it
    with `-DWAYFARAWAY_PAM_DIR=...` if your distribution uses something else,
    such as `/usr/lib/pam.d`.
+
+   **On FreeBSD** the lock screen doesn't use PAM. There, only root can read
+   the password hashes (`/etc/master.passwd`), and `pam_unix` has no helper for
+   unprivileged programs. So wayfaraway asks a small setuid helper instead:
+   `libexec/wayfaraway-chkpwd`, about 100 lines in
+   `src/chkpwd/wayfaraway-chkpwd.c`. It only checks the caller's own password,
+   gets it on standard input (never in its arguments or environment), drops
+   root right after reading the hash, and answers with its exit status.
+   `cmake --install` installs it **without** the setuid bit; the package, or
+   you, sets it:
+   ```sh
+   chown root:wheel /usr/local/libexec/wayfaraway-chkpwd
+   chmod 4511 /usr/local/libexec/wayfaraway-chkpwd
+   ```
+   Without that, unlocking fails with "Cannot check the password". The helper
+   is built on FreeBSD by default; `-DWAYFARAWAY_CHKPWD=ON|OFF` overrides that.
 3. **Run it.** Start it as the user who owns the desktop:
    ```sh
    ./build/wayfaraway --startup 'foot'
@@ -280,6 +296,7 @@ With the mouse:
 - Audio and microphone use plain PCM at a fixed 44.1 kHz. Clients without that
   format get no sound or microphone. Compressed formats such as AAC/Opus, and
   throttling for slow links, are still to come.
-- There's no rate limiting of unlock attempts beyond PAM's own fail delay.
+- There's no rate limiting of unlock attempts beyond PAM's own fail delay
+  (on FreeBSD, the helper's one-second delay after a wrong password).
 - Window state doesn't survive a compositor restart. Adding
   `xdg-session-management-v1` would let clients restore their windows.

@@ -10,9 +10,10 @@ struct wl_event_source;
 
 namespace wfa {
 
-// Verifies a password against PAM without blocking the compositor: the PAM
-// conversation runs on a worker thread and the result is delivered back on
-// the Wayland event loop through an eventfd.
+// Verifies a password without blocking the compositor: the check runs on a
+// worker thread and the result is delivered back on the Wayland event loop
+// through an eventfd. The check is PAM, or on FreeBSD the setuid helper
+// wayfaraway-chkpwd (built when WAYFARAWAY_CHKPWD_PATH is defined).
 class Authenticator {
 public:
     using ResultCallback = std::function<void(bool success, std::string message)>;

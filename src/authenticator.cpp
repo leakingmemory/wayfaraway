@@ -1,5 +1,6 @@
 #include "authenticator.hpp"
 
+#include <cerrno>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -8,6 +9,12 @@
 #include <security/pam_appl.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
+
+#ifdef WAYFARAWAY_CHKPWD_PATH
+#include <spawn.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#endif
 
 #include "wlr.hpp"
 
@@ -54,6 +61,60 @@ int converse(int count, const pam_message** messages, pam_response** responses, 
     return PAM_SUCCESS;
 }
 
+#ifdef WAYFARAWAY_CHKPWD_PATH
+// Asks the setuid helper wayfaraway-chkpwd whether `password` is the user's
+// own (see src/chkpwd/). Used where an unprivileged process cannot check a
+// password through PAM, as on FreeBSD. The password goes to the helper over
+// a socket, never through its arguments or environment. Returns an empty
+// message on success.
+bool check_with_helper(const std::string& password, std::string& message)
+{
+    int fds[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) != 0) {
+        message = "Cannot check the password (socketpair failed)";
+        return false;
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_adddup2(&actions, fds[1], STDIN_FILENO);
+    char* const argv[] = { const_cast<char*>("wayfaraway-chkpwd"), nullptr };
+    char* const envp[] = { nullptr };
+    pid_t pid = -1;
+    const int spawned = posix_spawn(&pid, WAYFARAWAY_CHKPWD_PATH, &actions, nullptr, argv, envp);
+    posix_spawn_file_actions_destroy(&actions);
+    close(fds[1]);
+    if (spawned != 0) {
+        close(fds[0]);
+        message = std::format("Cannot run {}: {}", WAYFARAWAY_CHKPWD_PATH, std::strerror(spawned));
+        return false;
+    }
+
+    // MSG_NOSIGNAL: if the helper is gone, this fails instead of raising
+    // SIGPIPE in the compositor.
+    std::size_t sent = 0;
+    while (sent < password.size()) {
+        const ssize_t n = send(fds[0], password.data() + sent, password.size() - sent, MSG_NOSIGNAL);
+        if (n <= 0)
+            break;
+        sent += static_cast<std::size_t>(n);
+    }
+    shutdown(fds[0], SHUT_WR);
+    close(fds[0]);
+
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 0)
+        return true;
+    if (WIFEXITED(status) && WEXITSTATUS(status) == 1)
+        message = "Authentication failed";
+    else
+        message = std::format("Cannot check the password: is {} installed setuid root?", WAYFARAWAY_CHKPWD_PATH);
+    return false;
+}
+#endif
+
 } // namespace
 
 Authenticator::Authenticator(wl_event_loop* loop, std::string service, std::string user)
@@ -95,6 +156,20 @@ void Authenticator::authenticate(std::string password, ResultCallback callback)
 
 void Authenticator::run(std::string password)
 {
+#ifdef WAYFARAWAY_CHKPWD_PATH
+    std::string helper_message;
+    const bool helper_success = check_with_helper(password, helper_message);
+    explicit_bzero(password.data(), password.size());
+    {
+        std::scoped_lock lock(m_mutex);
+        m_result_success = helper_success;
+        m_result_message = std::move(helper_message);
+    }
+    std::uint64_t done = 1;
+    [[maybe_unused]] auto written = write(m_eventfd, &done, sizeof(done));
+    return;
+#endif
+
     Conversation conv{ password.c_str(), {} };
     pam_conv pam_conversation{ &converse, &conv };
     pam_handle_t* handle = nullptr;
