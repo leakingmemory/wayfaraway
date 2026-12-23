@@ -24,6 +24,8 @@ struct Config {
     std::string pam_service = WAYFARAWAY_DEFAULT_PAM_SERVICE;
     std::string terminal = "foot";
     std::vector<std::string> startup_commands;
+    // Run X11 apps through Xwayland, if built with it and it is installed.
+    bool xwayland = true;
 
     bool verbose = false;
 };

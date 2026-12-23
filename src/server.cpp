@@ -16,6 +16,9 @@
 #include "rdp_server.hpp"
 #include "task_switcher.hpp"
 #include "view.hpp"
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+#include "xwayland.hpp"
+#endif
 
 namespace wfa {
 
@@ -97,6 +100,7 @@ Server::Server(Config config)
         [this](const DesktopEntry& entry) { launch(entry); });
     m_programs->on_minimize = [this] { minimize_programs(); };
     m_programs->on_focus = [this] { focus_programs(); };
+    m_unmanaged_tree = wlr_scene_tree_create(m_desktop_tree);
     m_overlay_tree = wlr_scene_tree_create(&m_scene->tree);
     m_switcher = std::make_unique<TaskSwitcher>(m_overlay_tree);
     m_lock_tree = wlr_scene_tree_create(&m_scene->tree);
@@ -105,7 +109,7 @@ Server::Server(Config config)
 
     m_xdg_shell = wlr_xdg_shell_create(m_display, 6);
     m_new_toplevel.connect(&m_xdg_shell->events.new_toplevel, [this](void* data) {
-        m_views.push_front(std::make_unique<View>(*this, static_cast<wlr_xdg_toplevel*>(data)));
+        add_view(std::make_unique<XdgView>(*this, static_cast<wlr_xdg_toplevel*>(data)));
     });
     m_new_popup.connect(&m_xdg_shell->events.new_popup, [](void* data) {
         new Popup(static_cast<wlr_xdg_popup*>(data));
@@ -115,12 +119,8 @@ Server::Server(Config config)
     m_decoration_manager = wlr_xdg_decoration_manager_v1_create(m_display);
     m_new_decoration.connect(&m_decoration_manager->events.new_toplevel_decoration, [this](void* data) {
         auto* decoration = static_cast<wlr_xdg_toplevel_decoration_v1*>(data);
-        for (auto& view : m_views) {
-            if (view->toplevel() == decoration->toplevel) {
-                view->set_decoration(decoration);
-                return;
-            }
-        }
+        if (auto* view = dynamic_cast<XdgView*>(view_for_surface(decoration->toplevel->base->surface)))
+            view->set_decoration(decoration);
     });
 
     m_cursor = wlr_cursor_create();
@@ -168,6 +168,10 @@ Server::~Server()
 {
     set_frame_sink(nullptr);
     m_rdp.reset();
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+    // Before the clients: Xwayland restarts when its client goes.
+    m_xwayland.reset();
+#endif
     if (m_display)
         wl_display_destroy_clients(m_display);
     m_views.clear();
@@ -232,9 +236,15 @@ bool Server::start()
     setenv("XDG_CURRENT_DESKTOP", std::string(desktop_name).c_str(), 1);
     reload_applications();
     m_application_watcher = std::make_unique<DesktopEntryWatcher>(m_loop, [this] { reload_applications(); });
-    // Clients must never try to talk to whatever display we might have been
-    // started from.
+    // X11 clients get our Xwayland, if any, and never whatever display we
+    // might have been started from.
     unsetenv("DISPLAY");
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+    if (!m_config.xwayland)
+        wlr_log(WLR_INFO, "Xwayland is turned off (--no-xwayland); X11 apps can't run");
+    else if ((m_xwayland = Xwayland::create(*this, m_display, m_compositor, m_cursor_manager)))
+        setenv("DISPLAY", m_xwayland->display_name(), 1);
+#endif
     wlr_log(WLR_INFO, "Wayland socket: %s; desktop is locked", socket);
 
     for (const auto& command : m_config.startup_commands)
@@ -624,12 +634,12 @@ void Server::focus_programs()
 {
     if (locked() || !m_programs->visible())
         return;
-    if (View* previous = view_for_surface(m_seat->keyboard_state.focused_surface))
-        previous->set_activated(false);
+    deactivate_views(nullptr);
     wlr_seat_keyboard_notify_clear_focus(m_seat);
     m_programs_focused = true;
     m_programs->set_active(true);
     m_programs->raise();
+    raise_unmanaged();
 }
 
 void Server::unfocus_programs()
@@ -732,6 +742,51 @@ void Server::activate_task(const void* key)
 
 // --- Views ---------------------------------------------------------------
 
+void Server::add_view(std::unique_ptr<View> view)
+{
+    m_views.push_front(std::move(view));
+    raise_unmanaged();
+}
+
+void Server::deactivate_views(View* except)
+{
+    for (const auto& view : m_views) {
+        if (view.get() != except && view->activated())
+            view->set_activated(false);
+    }
+}
+
+void Server::raise_unmanaged()
+{
+    wlr_scene_node_raise_to_top(&m_unmanaged_tree->node);
+}
+
+void Server::activate_view(View* view)
+{
+    if (view->mapped())
+        activate_task(view);
+}
+
+void Server::focus_unmanaged(wlr_surface* surface)
+{
+    if (locked())
+        return;
+    // The window it belongs to stays active.
+    unfocus_programs();
+    wlr_seat_keyboard_notify_enter(m_seat, surface, m_keyboard.keycodes, m_keyboard.num_keycodes,
+        &m_keyboard.modifiers);
+}
+
+void Server::unmanaged_unmapped(wlr_surface* surface)
+{
+    if (m_seat->keyboard_state.focused_surface == surface) {
+        wlr_seat_keyboard_notify_clear_focus(m_seat);
+        focus_topmost();
+    }
+    if (m_seat->pointer_state.focused_surface == surface)
+        process_cursor_motion(0);
+}
+
 void Server::focus_view(View* view)
 {
     if (!view || view->minimized())
@@ -746,11 +801,13 @@ void Server::focus_view(View* view)
     if (previous == view->surface() && !locked())
         return;
 
-    if (View* previous_view = view_for_surface(previous))
-        previous_view->set_activated(false);
+    // Not just the one with keyboard focus: that can be an X11 menu, or
+    // nothing while locked.
+    deactivate_views(view);
 
     m_views.splice(m_views.begin(), m_views, it);
     wlr_scene_node_raise_to_top(&view->tree()->node);
+    raise_unmanaged();
     view->set_activated(true);
 
     if (locked())
@@ -763,13 +820,21 @@ void Server::focus_view(View* view)
 void Server::view_mapped(View* view)
 {
     // Centre new windows (frame included) on the monitor under the pointer,
-    // cascading so they do not stack exactly.
+    // cascading so they do not stack exactly. X11 windows that chose their
+    // own place keep it, if all of the window is on the desktop.
     const wlr_box outer = view->outer_box();
-    const wlr_box output = output_box_at(m_cursor->x, m_cursor->y);
-    const int mapped = static_cast<int>(std::ranges::count_if(m_views, [](const auto& v) { return v->mapped(); }));
-    const int offset = ((mapped - 1) % 8) * 32;
-    view->move_to(view->x() + output.x + std::max(0, (output.width - outer.width) / 2 + offset) - outer.x,
-        view->y() + output.y + std::max(0, (output.height - outer.height) / 2 + offset) - outer.y);
+    const bool keep = view->placed_by_client()
+        && wlr_output_layout_contains_point(m_output_layout, nullptr, outer.x, outer.y)
+        && wlr_output_layout_contains_point(m_output_layout, nullptr, outer.x + outer.width - 1,
+            outer.y + outer.height - 1);
+    if (!keep) {
+        const wlr_box output = output_box_at(m_cursor->x, m_cursor->y);
+        const int mapped
+            = static_cast<int>(std::ranges::count_if(m_views, [](const auto& v) { return v->mapped(); }));
+        const int offset = ((mapped - 1) % 8) * 32;
+        view->move_to(view->x() + output.x + std::max(0, (output.width - outer.width) / 2 + offset) - outer.x,
+            view->y() + output.y + std::max(0, (output.height - outer.height) / 2 + offset) - outer.y);
+    }
     focus_view(view);
 }
 

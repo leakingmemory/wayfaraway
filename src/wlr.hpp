@@ -13,6 +13,16 @@
 #include <wayland-server-protocol.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include <wlr/config.h>
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+#if !WLR_HAS_XWAYLAND
+#error "wlroots was built without Xwayland support; configure with -DWAYFARAWAY_XWAYLAND=OFF"
+#endif
+#include <xcb/xcb.h>
+#include <xcb/xcb_ewmh.h>
+#include <xcb/xcb_icccm.h>
+#endif
+
 extern "C" {
 #define static
 #include <wlr/backend.h>
@@ -41,5 +51,19 @@ extern "C" {
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+// wlr_xwayland_surface has a member named `class`: it is `class_` here.
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wkeyword-macro"
+#endif
+#define class class_
+#include <wlr/xwayland.h>
+#include <wlr/xwayland/shell.h>
+#undef class
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+#endif
 #undef static
 }

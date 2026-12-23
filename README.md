@@ -40,6 +40,15 @@ on a lock screen.
   pointer, maximize fills the window's own monitor, and windows left off-screen
   move to the primary monitor. The lock screen is centred on the primary
   monitor.
+- **X11 apps.** Apps that only speak X11 run through Xwayland. The compositor
+  sets `DISPLAY` for everything it starts, and Xwayland itself only starts
+  when the first X11 app connects. X11 windows are managed like Wayland ones:
+  they get the retro frame (unless they draw their own), move, resize,
+  maximize, minimize and take part in Alt+Tab. Menus and tooltips stay above
+  every window. Fullscreen is shown maximized, as for Wayland apps. wlroots
+  bridges copy and paste between X11 and Wayland apps. As on any X server, X11
+  apps can see each other's windows and keystrokes, but not those of Wayland
+  apps or the lock screen. `--no-xwayland` turns X11 support off.
 - **Built-in lock screen.** The compositor draws the lock screen itself with
   cairo/pango; no client is involved. While the session is locked, the whole desktop
   scene tree is disabled and no client gets keyboard or pointer focus, so nothing
@@ -75,6 +84,14 @@ wlroots 0.20, wayland-server, xkbcommon, pixman, cairo, pango, FreeRDP 3
 microphone. Turn it
 off with `-DWAYFARAWAY_AUDIO=OFF`. You need a C++23 compiler
 (GCC 14+ or Clang 18+) and CMake 3.28 or newer.
+
+X11 support is built when wlroots was built with Xwayland (its pkg-config
+file says `have_xwayland=true`). It then needs the headers of `xcb`,
+`xcb-icccm` and `xcb-ewmh` (xcb-util-wm) to build, and the `Xwayland` server
+to run. Without Xwayland installed, the compositor logs that X11 apps can't
+run and carries on without them. `-DWAYFARAWAY_XWAYLAND=OFF` leaves X11
+support out. On FreeBSD, Xwayland is the `x11-servers/xwayland` port
+(`pkg install xwayland`).
 
 ## Build
 
@@ -293,6 +310,9 @@ With the mouse:
   yet; socket write-blocking could cover them.
 - The clipboard is text-only: images, HTML, files and the primary selection
   aren't bridged.
+- X11 windows have no icons of their own (`_NET_WM_ICON`): Alt+Tab and
+  minimized windows show the icon of the `.desktop` file whose
+  `StartupWMClass` or file name matches the window's `WM_CLASS`.
 - Audio and microphone use plain PCM at a fixed 44.1 kHz. Clients without that
   format get no sound or microphone. Compressed formats such as AAC/Opus, and
   throttling for slow links, are still to come.

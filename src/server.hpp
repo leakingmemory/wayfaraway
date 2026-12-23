@@ -21,6 +21,7 @@ namespace wfa {
 
 class View;
 class RdpServer;
+class Xwayland;
 class ProgramManager;
 class DesktopIcons;
 class TaskSwitcher;
@@ -92,19 +93,28 @@ public:
 
     // --- Window management (used by View) -----------------------------------
     wlr_scene_tree* desktop_tree() const { return m_desktop_tree; }
+    // X11 override-redirect windows (menus, tooltips), above every window.
+    wlr_scene_tree* unmanaged_tree() const { return m_unmanaged_tree; }
     wlr_seat* seat() const { return m_seat; }
     wlr_cursor* cursor() const { return m_cursor; }
     // The box of the output containing (or closest to) a desktop point.
     wlr_box output_box_at(double lx, double ly) const;
     wlr_box primary_box() const;
 
+    void add_view(std::unique_ptr<View> view);
     void focus_view(View* view);
+    // Restores or focuses a window that asked to be shown.
+    void activate_view(View* view);
     void begin_interactive(View* view, bool resize, std::uint32_t edges);
     void view_mapped(View* view);
     void view_unmapped(View* view);
     void view_destroyed(View* view);
     void view_title_changed(View* view);
     void minimize_view(View* view);
+    // Keyboard focus for X11 menus and the like that want it, and back to the
+    // windows when they go.
+    void focus_unmanaged(wlr_surface* surface);
+    void unmanaged_unmapped(wlr_surface* surface);
 
     void spawn(const std::string& command) const;
     // Runs a program directly (no shell), optionally in `directory`.
@@ -115,7 +125,7 @@ private:
 
     // What is under the pointer.
     struct Hit {
-        enum class Kind { None, View, Programs, Icons } kind = Kind::None;
+        enum class Kind { None, View, Unmanaged, Programs, Icons } kind = Kind::None;
         View* view = nullptr;
         wlr_surface* surface = nullptr; // null on a window frame
         double sx = 0, sy = 0;
@@ -132,6 +142,9 @@ private:
     void unfocus_programs();
     void focus_topmost();
     bool focus_topmost_window();
+    void deactivate_views(View* except);
+    // Keeps X11 menus and tooltips above whatever was just raised.
+    void raise_unmanaged();
     void toggle_programs();
 
     // Alt+Tab.
@@ -195,6 +208,8 @@ private:
     // Scene layers, bottom to top.
     wlr_scene_rect* m_background = nullptr;
     wlr_scene_tree* m_desktop_tree = nullptr;
+    // Top of the desktop tree, kept there by raise_unmanaged().
+    wlr_scene_tree* m_unmanaged_tree = nullptr;
     wlr_scene_tree* m_lock_tree = nullptr;
 
     wlr_xdg_decoration_manager_v1* m_decoration_manager = nullptr;
@@ -224,6 +239,10 @@ private:
     std::unique_ptr<LockScreen> m_lock_screen;
     std::unique_ptr<RdpServer> m_rdp;
     FrameSink* m_frame_sink = nullptr;
+#ifdef WAYFARAWAY_HAVE_XWAYLAND
+    // Null when turned off, or when Xwayland can't run.
+    std::unique_ptr<Xwayland> m_xwayland;
+#endif
 
     // Front is the top of the stack / focused view.
     std::list<std::unique_ptr<View>> m_views;

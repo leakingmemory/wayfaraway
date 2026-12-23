@@ -63,6 +63,26 @@ else()
     target_link_libraries(wayfaraway_freerdp INTERFACE PkgConfig::FREERDP)
 endif()
 
+# X11 apps through Xwayland. On by default when wlroots was built with
+# Xwayland support, which its pkg-config file says (as WLR_HAS_XWAYLAND in
+# <wlr/config.h> does).
+pkg_get_variable(WLROOTS_HAVE_XWAYLAND wlroots-0.20 have_xwayland)
+if(WLROOTS_HAVE_XWAYLAND STREQUAL "true")
+    set(WAYFARAWAY_XWAYLAND_DEFAULT ON)
+else()
+    set(WAYFARAWAY_XWAYLAND_DEFAULT OFF)
+endif()
+option(WAYFARAWAY_XWAYLAND "Run X11 apps through Xwayland" ${WAYFARAWAY_XWAYLAND_DEFAULT})
+if(WAYFARAWAY_XWAYLAND)
+    if(NOT WLROOTS_HAVE_XWAYLAND STREQUAL "true")
+        message(FATAL_ERROR "wlroots was built without Xwayland support: "
+            "rebuild it with Xwayland, or configure with -DWAYFARAWAY_XWAYLAND=OFF")
+    endif()
+    # wlroots' Xwayland header includes these. Only their headers are used:
+    # wlroots itself links the libraries.
+    pkg_check_modules(XCB REQUIRED xcb xcb-icccm xcb-ewmh)
+endif()
+
 option(WAYFARAWAY_AUDIO "Bridge RDP audio and microphone through PipeWire" ON)
 if(WAYFARAWAY_AUDIO)
     pkg_check_modules(PIPEWIRE IMPORTED_TARGET libpipewire-0.3)
@@ -97,6 +117,12 @@ if(PIPEWIRE_FOUND)
     target_sources(wayfaraway PRIVATE src/pipewire.cpp src/audio_sink.cpp src/audio_source.cpp)
     target_compile_definitions(wayfaraway PRIVATE WAYFARAWAY_HAVE_PIPEWIRE)
     target_link_libraries(wayfaraway PRIVATE PkgConfig::PIPEWIRE)
+endif()
+
+if(WAYFARAWAY_XWAYLAND)
+    target_sources(wayfaraway PRIVATE src/xwayland.cpp)
+    target_compile_definitions(wayfaraway PRIVATE WAYFARAWAY_HAVE_XWAYLAND)
+    target_include_directories(wayfaraway PRIVATE ${XCB_INCLUDE_DIRS})
 endif()
 
 target_compile_definitions(wayfaraway PRIVATE

@@ -26,6 +26,7 @@ Options:
       --pam-service NAME  PAM service used to unlock (default: {})
   -t, --terminal CMD      Terminal launched with Alt+Return (default: foot)
   -s, --startup CMD       Run CMD once the compositor is up (repeatable)
+      --no-xwayland       Don't start Xwayland for X11 apps (DISPLAY stays unset)
   -v, --verbose           Verbose logging
   -h, --help              Show this help
 
@@ -103,6 +104,8 @@ std::expected<Config, std::string> parse_args(int argc, char** argv)
             result = take([&](std::string_view v) { config.terminal = v; return !v.empty(); });
         } else if (arg == "-s" || arg == "--startup") {
             result = take([&](std::string_view v) { config.startup_commands.emplace_back(v); return !v.empty(); });
+        } else if (arg == "--no-xwayland") {
+            config.xwayland = false;
         } else {
             return std::unexpected(std::format("unknown option '{}' (see --help)", arg));
         }

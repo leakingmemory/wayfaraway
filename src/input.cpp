@@ -304,6 +304,11 @@ void Server::inject_pointer_button(std::uint32_t button, bool pressed)
         return;
     case Hit::Kind::None:
         return; // the bare desktop
+    case Hit::Kind::Unmanaged:
+        // An X11 menu or the like: the click is all its own.
+        wlr_seat_pointer_notify_button(m_seat, time, button, WL_POINTER_BUTTON_STATE_PRESSED);
+        wlr_seat_pointer_notify_frame(m_seat);
+        return;
     case Hit::Kind::View:
         break;
     }
@@ -326,7 +331,7 @@ void Server::inject_pointer_button(std::uint32_t button, bool pressed)
                 return;
             }
             if (button == BTN_RIGHT) {
-                const wlr_box geo = view->toplevel()->base->geometry;
+                const wlr_box geo = view->geometry();
                 std::uint32_t edges = 0;
                 edges |= (m_cursor->x - view->x() < geo.width / 2.0) ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
                 edges |= (m_cursor->y - view->y() < geo.height / 2.0) ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
@@ -494,6 +499,13 @@ Server::Hit Server::hit_test(double lx, double ly) const
             hit.kind = Hit::Kind::Icons;
             return hit;
         }
+        if (tree == m_unmanaged_tree) {
+            hit.kind = Hit::Kind::Unmanaged;
+            hit.surface = surface;
+            hit.sx = sx;
+            hit.sy = sy;
+            return hit;
+        }
         // Only View roots carry data. A buffer that is not a surface is the
         // window frame.
         if (tree->node.data) {
@@ -523,7 +535,7 @@ void Server::begin_interactive(View* view, bool resize, std::uint32_t edges)
         return;
     }
 
-    const wlr_box geo = view->toplevel()->base->geometry;
+    const wlr_box geo = view->geometry();
     const double border_x = view->x() + geo.x + ((edges & WLR_EDGE_RIGHT) ? geo.width : 0);
     const double border_y = view->y() + geo.y + ((edges & WLR_EDGE_BOTTOM) ? geo.height : 0);
     m_grab_x = m_cursor->x - border_x;
@@ -565,9 +577,8 @@ void Server::process_cursor_resize()
     else if (m_resize_edges & WLR_EDGE_RIGHT)
         right = std::max(static_cast<int>(border_x), left + 1);
 
-    const wlr_box geo = view->toplevel()->base->geometry;
-    view->move_to(left - geo.x, top - geo.y);
-    wlr_xdg_toplevel_set_size(view->toplevel(), right - left, bottom - top);
+    const wlr_box geo = view->geometry();
+    view->move_resize(left - geo.x, top - geo.y, right - left, bottom - top);
 }
 
 } // namespace wfa
