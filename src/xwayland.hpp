@@ -99,6 +99,7 @@ private:
     Listener m_request_close;
     Listener m_set_title;
     Listener m_set_decorations;
+    Listener m_set_window_type;
     Listener m_set_override_redirect;
 };
 

@@ -3,9 +3,13 @@
 #include <algorithm>
 #include <cstdint>
 
+#include "frame.hpp"
 #include "server.hpp"
 
 namespace wfa {
+
+static_assert(frame::x11::no_border == static_cast<std::uint32_t>(WLR_XWAYLAND_SURFACE_DECORATIONS_NO_BORDER));
+static_assert(frame::x11::no_title == static_cast<std::uint32_t>(WLR_XWAYLAND_SURFACE_DECORATIONS_NO_TITLE));
 
 namespace {
 
@@ -21,6 +25,26 @@ void manage(Server& server, wlr_xwayland_surface* xsurface)
     XwaylandView* raw = view.get();
     server.add_view(std::move(view));
     raw->sync();
+}
+
+// Windows of these types are never framed: they are not windows one moves
+// about, and draw what they need themselves.
+bool has_frameless_type(const wlr_xwayland_surface* xsurface)
+{
+    static constexpr wlr_xwayland_net_wm_window_type types[] = {
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DESKTOP,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DOCK,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_MENU,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DROPDOWN_MENU,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_POPUP_MENU,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLTIP,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_NOTIFICATION,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_COMBO,
+        WLR_XWAYLAND_NET_WM_WINDOW_TYPE_DND,
+    };
+    return std::ranges::any_of(
+        types, [xsurface](auto type) { return wlr_xwayland_surface_has_window_type(xsurface, type); });
 }
 
 void configure(wlr_xwayland_surface* xsurface, int x, int y, int width, int height)
@@ -125,9 +149,9 @@ XwaylandView::XwaylandView(Server& server, wlr_xwayland_surface* xsurface)
 
     m_map_request.connect(&xsurface->events.map_request, [this](void*) {
         // Windows bigger than the monitor, frame included, are made to fit.
-        const wlr_box box = output_box();
-        const int width = std::min<int>(m_xsurface->width, box.width - retro::frame_left - retro::frame_right);
-        const int height = std::min<int>(m_xsurface->height, box.height - retro::frame_top - retro::frame_bottom);
+        const wlr_box room = frame::inner_box(output_box(), true);
+        const int width = std::min<int>(m_xsurface->width, room.width);
+        const int height = std::min<int>(m_xsurface->height, room.height);
         if (width != m_xsurface->width || height != m_xsurface->height) {
             set_position(m_xsurface->x, m_xsurface->y);
             request_size(width, height);
@@ -176,7 +200,9 @@ XwaylandView::XwaylandView(Server& server, wlr_xwayland_surface* xsurface)
         update_frame();
         m_server.view_title_changed(this);
     });
+    // Either can take the frame away or bring it back.
     m_set_decorations.connect(&xsurface->events.set_decorations, [this](void*) { update_frame(); });
+    m_set_window_type.connect(&xsurface->events.set_window_type, [this](void*) { update_frame(); });
     m_set_override_redirect.connect(&xsurface->events.set_override_redirect, [this](void*) {
         if (!m_xsurface->override_redirect)
             return;
@@ -221,6 +247,11 @@ void XwaylandView::map()
         });
     }
     set_position(m_xsurface->x, m_xsurface->y);
+    // What decides the frame, for when it isn't what one expects (-v).
+    wlr_log(WLR_DEBUG, "X11 window 0x%x \"%s\" (class %s): %dx%d at %d,%d, Motif decorations %u%s: %s",
+        m_xsurface->window_id, title().c_str(), app_id().c_str(), m_xsurface->width, m_xsurface->height, x(), y(),
+        m_xsurface->decorations, has_frameless_type(m_xsurface) ? ", frameless window type" : "",
+        wants_frame() ? "framed" : "not framed");
     handle_map();
     // Asked for before it was mapped, perhaps.
     follow_maximized(m_xsurface->fullscreen || (m_xsurface->maximized_horz && m_xsurface->maximized_vert));
@@ -273,10 +304,9 @@ void XwaylandView::close()
 
 bool XwaylandView::wants_frame() const
 {
-    // Not for windows that draw their own (their Motif hints say so), nor
-    // for splash screens.
-    return m_xsurface->decorations == WLR_XWAYLAND_SURFACE_DECORATIONS_ALL
-        && !wlr_xwayland_surface_has_window_type(m_xsurface, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_SPLASH);
+    // Not for windows that draw their own: no title bar in their Motif
+    // hints, or a type such as a splash screen. See frame::x11::wants_frame.
+    return frame::x11::wants_frame(m_xsurface->decorations, has_frameless_type(m_xsurface));
 }
 
 void XwaylandView::send_activated(bool activated)

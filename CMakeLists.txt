@@ -131,7 +131,9 @@ target_compile_definitions(wayfaraway PRIVATE
     WAYFARAWAY_DEFAULT_PAM_SERVICE="wayfaraway"
 )
 
-target_compile_options(wayfaraway PRIVATE
+# Warnings, for wayfaraway and its tests.
+add_library(wayfaraway_warnings INTERFACE)
+target_compile_options(wayfaraway_warnings INTERFACE
     -Wall -Wextra -Wpedantic
     -Wno-unused-parameter
     # wlroots/FreeRDP headers are C; silence noise they generate under C++.
@@ -139,8 +141,9 @@ target_compile_options(wayfaraway PRIVATE
     -Wno-c99-extensions
 )
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    target_compile_options(wayfaraway PRIVATE -Wno-pedantic)
+    target_compile_options(wayfaraway_warnings INTERFACE -Wno-pedantic)
 endif()
+target_link_libraries(wayfaraway PRIVATE wayfaraway_warnings)
 
 # FreeBSD: only root can read the password hashes and pam_unix has no helper
 # for unprivileged callers, so the lock screen checks passwords through a
@@ -174,6 +177,27 @@ target_link_libraries(wayfaraway PRIVATE
     wayfaraway_inotify
     OpenSSL::Crypto
 )
+
+# Unit tests of the parts that are pure functions: `ctest --test-dir build`.
+# Their checks are static_asserts as well, so a build that succeeds has
+# passed them.
+option(WAYFARAWAY_TESTS "Build the unit tests" ON)
+if(WAYFARAWAY_TESTS)
+    enable_testing()
+    add_executable(frame_test tests/frame_test.cpp)
+    target_include_directories(frame_test PRIVATE src)
+    # For the wlroots and cairo headers only.
+    target_compile_definitions(frame_test PRIVATE WLR_USE_UNSTABLE)
+    target_link_libraries(frame_test PRIVATE
+        wayfaraway_warnings
+        PkgConfig::WLROOTS
+        PkgConfig::WAYLAND
+        PkgConfig::XKB
+        PkgConfig::PIXMAN
+        PkgConfig::PANGO
+    )
+    add_test(NAME frame COMMAND frame_test)
+endif()
 
 # PAM only reads /etc/pam.d, whatever the install prefix, so this is an
 # absolute path rather than one under CMAKE_INSTALL_SYSCONFDIR (which would

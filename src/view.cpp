@@ -1,6 +1,7 @@
 #include "view.hpp"
 
 #include "cairo_buffer.hpp"
+#include "frame.hpp"
 #include "server.hpp"
 
 namespace wfa {
@@ -76,12 +77,8 @@ void View::toggle_maximized()
     if (maximize) {
         m_saved_geometry = { m_x, m_y, geometry.width, geometry.height };
         // The frame, if any, goes at the output edge; the content inside it.
-        const wlr_box box = output_box();
-        const int left = m_decorated ? retro::frame_left : 0;
-        const int top = m_decorated ? retro::frame_top : 0;
-        const int extra_w = m_decorated ? retro::frame_left + retro::frame_right : 0;
-        const int extra_h = m_decorated ? retro::frame_top + retro::frame_bottom : 0;
-        move_resize(box.x + left - geometry.x, box.y + top - geometry.y, box.width - extra_w, box.height - extra_h);
+        const wlr_box content = frame::inner_box(output_box(), m_decorated);
+        move_resize(content.x - geometry.x, content.y - geometry.y, content.width, content.height);
     } else {
         move_resize(m_saved_geometry.x, m_saved_geometry.y, m_saved_geometry.width, m_saved_geometry.height);
     }
@@ -102,14 +99,11 @@ void View::fit_to_output()
     if (!initialized())
         return;
 
-    const wlr_box box = output_box();
-    const int extra_w = m_decorated ? retro::frame_left + retro::frame_right : 0;
-    const int extra_h = m_decorated ? retro::frame_top + retro::frame_bottom : 0;
-    send_bounds(box.width - extra_w, box.height - extra_h);
+    const wlr_box room = frame::inner_box(output_box(), m_decorated);
+    send_bounds(room.width, room.height);
     if (maximized()) {
         const wlr_box geometry = this->geometry();
-        move_resize(box.x + (m_decorated ? retro::frame_left : 0) - geometry.x,
-            box.y + (m_decorated ? retro::frame_top : 0) - geometry.y, box.width - extra_w, box.height - extra_h);
+        move_resize(room.x - geometry.x, room.y - geometry.y, room.width, room.height);
     }
 }
 
@@ -121,14 +115,7 @@ wlr_box View::content_box() const
 
 wlr_box View::outer_box() const
 {
-    wlr_box box = content_box();
-    if (m_decorated) {
-        box.x -= retro::frame_left;
-        box.y -= retro::frame_top;
-        box.width += retro::frame_left + retro::frame_right;
-        box.height += retro::frame_top + retro::frame_bottom;
-    }
-    return box;
+    return frame::outer_box(content_box(), m_decorated);
 }
 
 retro::FrameHit View::frame_hit(double lx, double ly) const
@@ -147,10 +134,11 @@ void View::update_frame()
         return;
     }
 
-    const wlr_box geometry = this->geometry();
+    // Relative to the surface origin, like the geometry.
+    const wlr_box outer = frame::outer_box(this->geometry(), true);
     FrameState state{
-        .width = geometry.width + retro::frame_left + retro::frame_right,
-        .height = geometry.height + retro::frame_top + retro::frame_bottom,
+        .width = outer.width,
+        .height = outer.height,
         .active = m_activated,
         .maximized = maximized(),
         .title = title(),
@@ -165,7 +153,7 @@ void View::update_frame()
         });
         m_frame_state = std::move(state);
     }
-    wlr_scene_node_set_position(&m_frame->node, geometry.x - retro::frame_left - m, geometry.y - retro::frame_top - m);
+    wlr_scene_node_set_position(&m_frame->node, outer.x - m, outer.y - m);
     wlr_scene_node_set_enabled(&m_frame->node, true);
 }
 
@@ -186,10 +174,9 @@ XdgView::XdgView(Server& server, wlr_xdg_toplevel* toplevel)
     m_commit.connect(&surface->events.commit, [this](void*) {
         if (m_toplevel->base->initial_commit) {
             // Let the client pick its own size, but tell it how much room
-            // there is.
-            const wlr_box box = output_box();
-            wlr_xdg_toplevel_set_bounds(m_toplevel, box.width - retro::frame_left - retro::frame_right,
-                box.height - retro::frame_top - retro::frame_bottom);
+            // there is, frame included: it may not have asked for one yet.
+            const wlr_box room = frame::inner_box(output_box(), true);
+            wlr_xdg_toplevel_set_bounds(m_toplevel, room.width, room.height);
             wlr_xdg_toplevel_set_size(m_toplevel, 0, 0);
             // A decoration object may have arrived before we could answer it.
             apply_decoration_mode();

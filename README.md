@@ -100,6 +100,9 @@ cmake -S . -B build -G Ninja
 cmake --build build
 ```
 
+`ctest --test-dir build` runs the unit tests; `-DWAYFARAWAY_TESTS=OFF` leaves
+them out of the build.
+
 Some FreeRDP packages, FreeBSD's among them, leave out the server library.
 In that case, build FreeRDP into wayfaraway from a FreeRDP 3 source tree:
 
