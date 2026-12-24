@@ -441,10 +441,12 @@ void Server::frame_press(View* view, retro::FrameHit hit, std::uint32_t time_mse
         begin_interactive(view, true, hit.edges);
         break;
     case retro::FramePart::Control:
-        // Double-clicking the control-menu box closes the window.
-        if (m_frame_clicks.click(view, static_cast<int>(hit.part), time_msec, m_cursor->x, m_cursor->y))
-            view->close();
-        break;
+        // One click closes the window. The second click of a double-click, as
+        // in Windows 3.1, must not close the window behind it as well, so the
+        // target is the same for all windows.
+        if (m_frame_clicks.click(this, static_cast<int>(hit.part), time_msec, m_cursor->x, m_cursor->y))
+            break;
+        [[fallthrough]];
     case retro::FramePart::Minimize:
     case retro::FramePart::Maximize:
         // Buttons act on release, and only if still over them.
@@ -466,6 +468,8 @@ void Server::frame_release(double lx, double ly)
         minimize_view(view);
     else if (part == retro::FramePart::Maximize)
         view->toggle_maximized();
+    else if (part == retro::FramePart::Control)
+        view->close();
 }
 
 Server::Hit Server::hit_test(double lx, double ly) const

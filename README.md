@@ -306,7 +306,7 @@ With the mouse:
 | Resize | Drag the border; the notched corners resize both ways |
 | Maximize / restore | Double-click the title bar, or the ▲ button |
 | Minimize | The ▼ button. Double-click the desktop icon to restore |
-| Close | Double-click the control-menu box (top left). Programs is minimized instead |
+| Close | Click the control-menu box (top left). Programs is minimized instead |
 | Open a group | Double-click it in Programs. If it is already open, its window comes to the front |
 | Launch | Double-click a program in its group's window |
 
