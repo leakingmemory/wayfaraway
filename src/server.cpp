@@ -205,6 +205,12 @@ Server::~Server()
 
 bool Server::start()
 {
+    // Without a keymap no key means anything, so nobody could even unlock.
+    if (!m_keyboard.keymap) {
+        wlr_log(WLR_ERROR, "Can't start without a keymap");
+        return false;
+    }
+
     const char* socket = wl_display_add_socket_auto(m_display);
     if (!socket) {
         wlr_log(WLR_ERROR, "Unable to create a Wayland socket");

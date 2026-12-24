@@ -23,7 +23,6 @@
 #include <freerdp/peer.h>
 #include <freerdp/settings.h>
 #include <freerdp/update.h>
-#include <winpr/input.h>
 #include <winpr/stream.h>
 #include <winpr/synch.h>
 #include <winpr/wtsapi.h>
@@ -31,6 +30,7 @@
 #include "audio_sink.hpp"
 #include "audio_source.hpp"
 #include "clipboard.hpp"
+#include "keyboard.hpp"
 #include "pipewire.hpp"
 #include "rdp_audio.hpp"
 #include "rdp_display.hpp"
@@ -860,18 +860,10 @@ BOOL RdpPeer::on_keyboard(rdpInput* input, UINT16 flags, UINT8 code)
     if (flags & KBD_FLAGS_EXTENDED1)
         return TRUE; // Pause/Break prefix; not mapped yet.
 
-    DWORD scancode = code;
-    if (flags & KBD_FLAGS_EXTENDED)
-        scancode |= KBDEXT;
-
-    const DWORD vk = GetVirtualKeyCodeFromVirtualScanCode(scancode, WINPR_KBD_TYPE_IBM_ENHANCED);
-    DWORD keycode = GetKeycodeFromVirtualKeyCode(vk, WINPR_KEYCODE_TYPE_EVDEV);
-    if (keycode == 0)
-        keycode = GetKeycodeFromVirtualKeyCode(vk & 0xFF, WINPR_KEYCODE_TYPE_EVDEV);
-    // WinPR 3's EVDEV type gives Linux input codes (KEY_*), which is what
-    // wlroots expects; its XKB type would be these plus 8. 0 means unmapped.
+    const bool extended = flags & KBD_FLAGS_EXTENDED;
+    const std::uint32_t keycode = keyboard::input_code(code, extended);
     if (keycode == 0) {
-        wlr_log(WLR_DEBUG, "RDP: no keycode for scancode 0x%03X (vk 0x%04X)", scancode, vk);
+        wlr_log(WLR_DEBUG, "RDP: no keycode for scancode 0x%02X%s", code, extended ? " (extended)" : "");
         return TRUE;
     }
 

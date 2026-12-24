@@ -6,6 +6,7 @@
 #include <linux/input-event-codes.h>
 
 #include "desktop_icons.hpp"
+#include "keyboard.hpp"
 #include "program_manager.hpp"
 #include "task_switcher.hpp"
 #include "server.hpp"
@@ -38,12 +39,10 @@ void Server::setup_keyboard()
     // Set before the keymap, which already reports LEDs.
     m_keyboard.data = this;
 
-    xkb_context* context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    // nullptr names → honours XKB_DEFAULT_LAYOUT etc. from the environment.
-    xkb_keymap* keymap = xkb_keymap_new_from_names(context, nullptr, XKB_KEYMAP_COMPILE_NO_FLAGS);
+    // If there is none, start() fails.
+    xkb_keymap* keymap = keyboard::create_keymap();
     wlr_keyboard_set_keymap(&m_keyboard, keymap);
     xkb_keymap_unref(keymap);
-    xkb_context_unref(context);
 
     wlr_keyboard_set_repeat_info(&m_keyboard, 25, 600);
     wlr_seat_set_keyboard(m_seat, &m_keyboard);

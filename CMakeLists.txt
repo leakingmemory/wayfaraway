@@ -96,6 +96,7 @@ add_executable(wayfaraway
     src/config.cpp
     src/server.cpp
     src/input.cpp
+    src/keyboard.cpp
     src/view.cpp
     src/retro_theme.cpp
     src/desktop_entry.cpp
@@ -178,9 +179,9 @@ target_link_libraries(wayfaraway PRIVATE
     OpenSSL::Crypto
 )
 
-# Unit tests of the parts that are pure functions: `ctest --test-dir build`.
-# Their checks are static_asserts as well, so a build that succeeds has
-# passed them.
+# Unit tests of the parts that work without a compositor: `ctest --test-dir
+# build`. frame_test's checks are static_asserts as well, so a build that
+# succeeds has passed them.
 option(WAYFARAWAY_TESTS "Build the unit tests" ON)
 if(WAYFARAWAY_TESTS)
     enable_testing()
@@ -197,6 +198,19 @@ if(WAYFARAWAY_TESTS)
         PkgConfig::PANGO
     )
     add_test(NAME frame COMMAND frame_test)
+
+    add_executable(keyboard_test tests/keyboard_test.cpp src/keyboard.cpp)
+    target_include_directories(keyboard_test PRIVATE src)
+    target_compile_definitions(keyboard_test PRIVATE WLR_USE_UNSTABLE)
+    target_link_libraries(keyboard_test PRIVATE
+        wayfaraway_warnings
+        PkgConfig::WLROOTS
+        PkgConfig::WAYLAND
+        PkgConfig::XKB
+        PkgConfig::PIXMAN
+        wayfaraway_freerdp
+    )
+    add_test(NAME keyboard COMMAND keyboard_test)
 endif()
 
 # PAM only reads /etc/pam.d, whatever the install prefix, so this is an
