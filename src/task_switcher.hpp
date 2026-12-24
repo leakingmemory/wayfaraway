@@ -15,7 +15,7 @@ namespace wfa {
 class TaskSwitcher {
 public:
     struct Task {
-        const void* key;       // the View, or the launcher
+        const void* key;       // the View
         std::string title;
         cairo_surface_t* icon; // not owned
         bool minimized = false;

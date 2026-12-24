@@ -22,9 +22,11 @@ namespace wfa {
 class View;
 class RdpServer;
 class Xwayland;
-class ProgramManager;
 class DesktopIcons;
 class TaskSwitcher;
+class ProgramsView;
+class GroupView;
+struct ProgramGroup;
 
 // One monitor of the desktop, in desktop coordinates.
 struct Monitor {
@@ -111,6 +113,9 @@ public:
     void view_destroyed(View* view);
     void view_title_changed(View* view);
     void minimize_view(View* view);
+    // Focuses the next (or, with -1, the previous) window of the launcher:
+    // Programs, then the open groups in the order of their icons there.
+    void cycle_launcher(View* from, int direction);
     // Keyboard focus for X11 menus and the like that want it, and back to the
     // windows when they go.
     void focus_unmanaged(wlr_surface* surface);
@@ -125,9 +130,9 @@ private:
 
     // What is under the pointer.
     struct Hit {
-        enum class Kind { None, View, Unmanaged, Programs, Icons } kind = Kind::None;
+        enum class Kind { None, View, Unmanaged, Icons } kind = Kind::None;
         View* view = nullptr;
-        wlr_surface* surface = nullptr; // null on a window frame
+        wlr_surface* surface = nullptr; // null on a window frame, and in windows we draw
         double sx = 0, sy = 0;
     };
     Hit hit_test(double lx, double ly) const;
@@ -135,13 +140,20 @@ private:
     // --- Desktop shell (launcher, minimized icons, frames) -------------------
     void reload_applications();
     void launch(const DesktopEntry& entry);
+    // The window of an application group, or null if it isn't open.
+    GroupView* group_view(const std::string& name) const;
+    // Opens a group's window, or brings it to the front.
+    void open_group(const std::string& name);
     void restore_view(View* view);
-    void show_programs();
-    void minimize_programs();
-    void focus_programs();
-    void unfocus_programs();
+    // Whether key presses go to `view`: to its client, or, for a window we
+    // draw, to the view itself.
+    bool has_focus(const View* view) const;
+    // The window that is active, if any. An X11 menu can have the keyboard
+    // meanwhile.
+    View* focused_view() const;
+    // The front-most window on the desktop, other than `except`.
+    View* topmost_view(const View* except = nullptr) const;
     void focus_topmost();
-    bool focus_topmost_window();
     void deactivate_views(View* except);
     // Keeps X11 menus and tooltips above whatever was just raised.
     void raise_unmanaged();
@@ -216,18 +228,19 @@ private:
 
     IconLoader m_icon_loader;
     std::vector<DesktopEntry> m_applications;
+    // The same, sorted into groups for the launcher.
+    std::vector<ProgramGroup> m_program_groups;
     std::unique_ptr<DesktopEntryWatcher> m_application_watcher;
     // Bottom of the desktop tree, below every window.
     std::unique_ptr<DesktopIcons> m_desktop_icons;
-    std::unique_ptr<ProgramManager> m_programs;
-    bool m_programs_focused = false;
+    // The Programs window. Owned by m_views, where it always is.
+    ProgramsView* m_programs = nullptr;
     // Between the desktop and the lock screen.
     wlr_scene_tree* m_overlay_tree = nullptr;
     std::unique_ptr<TaskSwitcher> m_switcher;
     // Super pressed on its own; released without another key, it toggles
     // the launcher.
     bool m_super_tap = false;
-    bool m_programs_grab = false;
 
     // A frame button press waiting for its release.
     View* m_frame_view = nullptr;
@@ -244,7 +257,7 @@ private:
     std::unique_ptr<Xwayland> m_xwayland;
 #endif
 
-    // Front is the top of the stack / focused view.
+    // Clients' windows and ours. Front is the top of the stack / focused view.
     std::list<std::unique_ptr<View>> m_views;
 
     wlr_keyboard m_keyboard{};

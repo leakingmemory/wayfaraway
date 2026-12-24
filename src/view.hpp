@@ -12,7 +12,8 @@ class Server;
 
 // One window on the desktop. Placement, the frame, maximize and minimize are
 // shared; the subclasses talk to the client: XdgView for Wayland windows,
-// XwaylandView (xwayland.hpp) for X11 ones.
+// XwaylandView (xwayland.hpp) for X11 ones. ShellView (shell_view.hpp) has no
+// client: the compositor draws it.
 //
 // Scene layout: m_root (positioned at the surface origin) holds the frame
 // buffer, behind, and the client's surface tree. The frame is only drawn
@@ -24,7 +25,8 @@ public:
     View(const View&) = delete;
     View& operator=(const View&) = delete;
 
-    // Null for an X11 window that has no surface (is not mapped).
+    // Null for an X11 window that has no surface (is not mapped), and for a
+    // window the compositor draws.
     virtual wlr_surface* surface() const = 0;
     // The node to raise, hide and hit-test.
     wlr_scene_tree* tree() const { return m_root; }
@@ -42,6 +44,10 @@ public:
     virtual void request_size(int width, int height) = 0;
     // move_to and request_size in one.
     void move_resize(int x, int y, int width, int height);
+    // The smallest window geometry to resize to with the mouse. Clients keep
+    // to their own limits.
+    virtual int min_width() const { return 1; }
+    virtual int min_height() const { return 1; }
     // Whether the client chose its own position, to keep when it maps.
     virtual bool placed_by_client() const { return false; }
 
@@ -49,9 +55,9 @@ public:
     void set_activated(bool activated);
     virtual void close() = 0;
     virtual bool maximized() const = 0;
-    void toggle_maximized();
+    virtual void toggle_maximized();
     // Fits a maximized/fullscreen view to the output after a resize.
-    void fit_to_output();
+    virtual void fit_to_output();
 
     bool minimized() const { return m_minimized; }
     void set_minimized(bool minimized);

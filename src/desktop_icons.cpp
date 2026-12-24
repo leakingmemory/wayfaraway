@@ -45,6 +45,7 @@ void DesktopIcons::remove(const void* key)
     m_entries.erase(it);
     if (m_selected == key)
         m_selected = nullptr;
+    m_clicks.forget(key);
     relayout();
 }
 

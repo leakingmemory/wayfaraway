@@ -12,6 +12,8 @@
 #include <unistd.h>
 
 #include "desktop_icons.hpp"
+#include "frame.hpp"
+#include "placement.hpp"
 #include "program_manager.hpp"
 #include "rdp_server.hpp"
 #include "task_switcher.hpp"
@@ -93,13 +95,9 @@ Server::Server(Config config)
         static_cast<float>(retro::desktop.g), static_cast<float>(retro::desktop.b), 1.0f };
     m_background = wlr_scene_rect_create(&m_scene->tree, 0, 0, background_color);
     m_desktop_tree = wlr_scene_tree_create(&m_scene->tree);
-    // First children of the desktop tree, so windows always stack above the
-    // minimized icons; the launcher is raised like any window when focused.
+    // The first child of the desktop tree, so windows always stack above the
+    // minimized icons.
     m_desktop_icons = std::make_unique<DesktopIcons>(m_desktop_tree);
-    m_programs = std::make_unique<ProgramManager>(m_desktop_tree, m_icon_loader,
-        [this](const DesktopEntry& entry) { launch(entry); });
-    m_programs->on_minimize = [this] { minimize_programs(); };
-    m_programs->on_focus = [this] { focus_programs(); };
     m_unmanaged_tree = wlr_scene_tree_create(m_desktop_tree);
     m_overlay_tree = wlr_scene_tree_create(&m_scene->tree);
     m_switcher = std::make_unique<TaskSwitcher>(m_overlay_tree);
@@ -174,12 +172,12 @@ Server::~Server()
 #endif
     if (m_display)
         wl_display_destroy_clients(m_display);
+    m_application_watcher.reset();
+    m_programs = nullptr;
     m_views.clear();
 
     m_lock_screen.reset();
-    m_application_watcher.reset();
     m_switcher.reset();
-    m_programs.reset();
     m_desktop_icons.reset();
     m_authenticator.reset();
 
@@ -240,7 +238,12 @@ bool Server::start()
     setenv("WAYLAND_DISPLAY", socket, 1);
     // Desktop files may be limited to (or hidden from) particular desktops.
     setenv("XDG_CURRENT_DESKTOP", std::string(desktop_name).c_str(), 1);
+    auto programs = std::make_unique<ProgramsView>(*this, m_icon_loader,
+        [this](const std::string& group) { open_group(group); });
+    m_programs = programs.get();
+    add_view(std::move(programs));
     reload_applications();
+    m_programs->open(ProgramsView::initial_box(m_program_groups.size(), primary));
     m_application_watcher = std::make_unique<DesktopEntryWatcher>(m_loop, [this] { reload_applications(); });
     // X11 clients get our Xwayland, if any, and never whatever display we
     // might have been started from.
@@ -408,7 +411,6 @@ void Server::layout_changed()
     wlr_log(WLR_INFO, "Desktop is %dx%d", m_desktop.width, m_desktop.height);
 
     wlr_scene_rect_set_size(m_background, m_desktop.width, m_desktop.height);
-    m_programs->place(primary_box());
     m_desktop_icons->set_area(primary_box());
     m_lock_screen->set_layout(m_desktop.width, m_desktop.height, primary_box());
     if (m_frame_sink)
@@ -553,7 +555,59 @@ void Server::spawn(const std::vector<std::string>& argv, const std::string& dire
 void Server::reload_applications()
 {
     m_applications = load_desktop_entries();
-    m_programs->set_entries(m_applications);
+    m_program_groups = group_programs(m_applications);
+    m_programs->set_groups(m_program_groups);
+
+    // Open groups follow, and close if they are gone.
+    std::vector<GroupView*> open;
+    for (const auto& view : m_views) {
+        if (auto* group = dynamic_cast<GroupView*>(view.get()))
+            open.push_back(group);
+    }
+    for (GroupView* view : open) {
+        const auto group = std::ranges::find(m_program_groups, view->title(), &ProgramGroup::name);
+        if (group != m_program_groups.end())
+            view->set_programs(group->programs);
+        else
+            view->close();
+    }
+}
+
+GroupView* Server::group_view(const std::string& name) const
+{
+    for (const auto& view : m_views) {
+        if (auto* group = dynamic_cast<GroupView*>(view.get()); group && group->title() == name)
+            return group;
+    }
+    return nullptr;
+}
+
+void Server::open_group(const std::string& name)
+{
+    if (GroupView* view = group_view(name)) {
+        activate_view(view);
+        return;
+    }
+    const auto group = std::ranges::find(m_program_groups, name, &ProgramGroup::name);
+    if (group == m_program_groups.end())
+        return;
+
+    // Like any new window, on the monitor under the pointer.
+    std::vector<wlr_box> taken;
+    for (const auto& view : m_views) {
+        if (view->mapped())
+            taken.push_back(view->outer_box());
+    }
+    const wlr_box size = GroupView::initial_size(group->programs.size());
+    const wlr_box box
+        = placement::cascade(size.width, size.height, output_box_at(m_cursor->x, m_cursor->y), taken);
+
+    auto view = std::make_unique<GroupView>(
+        *this, m_icon_loader, [this](const DesktopEntry& entry) { launch(entry); }, *group);
+    GroupView* raw = view.get();
+    add_view(std::move(view));
+    raw->open(box);
+    process_cursor_motion(0);
 }
 
 void Server::launch(const DesktopEntry& entry)
@@ -580,6 +634,8 @@ View* Server::view_for_surface(wlr_surface* surface) const
 
 cairo_surface_t* Server::icon_for_view(const View& view)
 {
+    if (dynamic_cast<const ShellView*>(&view))
+        return m_icon_loader.group_icon(32); // only the launcher has these
     const DesktopEntry* entry = find_entry_for_app_id(m_applications, view.app_id());
     return m_icon_loader.get(entry ? entry->icon : view.app_id(), 32);
 }
@@ -590,7 +646,7 @@ void Server::minimize_view(View* view)
         return;
     if (m_grabbed_view == view)
         reset_cursor_mode();
-    const bool was_focused = m_seat->keyboard_state.focused_surface == view->surface();
+    const bool was_focused = has_focus(view);
     view->set_minimized(true);
     view->set_activated(false);
 
@@ -618,68 +674,58 @@ void Server::view_title_changed(View* view)
         m_desktop_icons->set_label(view, view->title().empty() ? view->app_id() : view->title());
 }
 
-void Server::show_programs()
+bool Server::has_focus(const View* view) const
 {
-    m_desktop_icons->remove(m_programs.get());
-    m_programs->set_visible(true);
-    focus_programs();
-    process_cursor_motion(0);
+    const wlr_surface* focused = m_seat->keyboard_state.focused_surface;
+    return view->surface() ? focused == view->surface() : !focused && view->activated();
 }
 
-void Server::minimize_programs()
+View* Server::focused_view() const
 {
-    m_programs_grab = false;
-    unfocus_programs();
-    m_programs->set_visible(false);
-    m_desktop_icons->add({ m_programs.get(), "Programs", m_icon_loader.group_icon(32), [this] { show_programs(); } });
-    focus_topmost();
-    process_cursor_motion(0);
+    const auto it = std::ranges::find_if(
+        m_views, [](const auto& v) { return v->activated() && v->mapped() && !v->minimized(); });
+    return it == m_views.end() ? nullptr : it->get();
 }
 
-void Server::focus_programs()
+View* Server::topmost_view(const View* except) const
 {
-    if (locked() || !m_programs->visible())
-        return;
-    deactivate_views(nullptr);
-    wlr_seat_keyboard_notify_clear_focus(m_seat);
-    m_programs_focused = true;
-    m_programs->set_active(true);
-    m_programs->raise();
-    raise_unmanaged();
+    const auto it = std::ranges::find_if(
+        m_views, [except](const auto& v) { return v.get() != except && v->mapped() && !v->minimized(); });
+    return it == m_views.end() ? nullptr : it->get();
 }
 
-void Server::unfocus_programs()
-{
-    m_programs_focused = false;
-    m_programs->set_active(false);
-}
-
-// The front-most window that can take focus, else the launcher.
 void Server::focus_topmost()
 {
-    if (!focus_topmost_window())
-        focus_programs();
-}
-
-bool Server::focus_topmost_window()
-{
-    auto it = std::ranges::find_if(m_views, [](const auto& v) { return v->mapped() && !v->minimized(); });
-    if (it == m_views.end())
-        return false;
-    focus_view(it->get());
-    return true;
+    focus_view(topmost_view());
 }
 
 // Super and Ctrl+Esc: open the launcher, or go back to the window you came
 // from if it already has focus.
 void Server::toggle_programs()
 {
-    if (m_programs_focused && m_programs->visible()) {
-        focus_topmost_window();
+    if (has_focus(m_programs)) {
+        focus_view(topmost_view(m_programs));
         process_cursor_motion(0);
     } else {
-        show_programs();
+        activate_view(m_programs);
     }
+}
+
+void Server::cycle_launcher(View* from, int direction)
+{
+    std::vector<View*> windows{ m_programs };
+    for (const auto& group : m_program_groups) {
+        if (GroupView* view = group_view(group.name))
+            windows.push_back(view);
+    }
+    std::erase_if(windows, [](const View* view) { return view->minimized(); });
+
+    const auto it = std::ranges::find(windows, from);
+    if (it == windows.end())
+        return;
+    const auto count = static_cast<int>(windows.size());
+    focus_view(windows[(static_cast<int>(it - windows.begin()) + direction + count) % count]);
+    process_cursor_motion(0);
 }
 
 // --- Alt+Tab ----------------------------------------------------------------
@@ -691,21 +737,14 @@ void Server::switcher_step(int direction)
         return;
     }
 
-    // Most recently used first. m_views is in focus order; the launcher is
-    // first if it has focus, last otherwise.
+    // Most recently used first: m_views is in focus order.
     std::vector<TaskSwitcher::Task> tasks;
-    const TaskSwitcher::Task programs{ m_programs.get(), "Programs", m_icon_loader.group_icon(32),
-        !m_programs->visible() };
-    if (m_programs_focused)
-        tasks.push_back(programs);
     for (const auto& view : m_views) {
         if (!view->mapped())
             continue;
         tasks.push_back({ view.get(), view->title().empty() ? view->app_id() : view->title(), icon_for_view(*view),
             view->minimized() });
     }
-    if (!m_programs_focused)
-        tasks.push_back(programs);
 
     // The first press already moves to the next task, so a quick Alt+Tab
     // flips between the two most recent ones.
@@ -730,10 +769,6 @@ void Server::switcher_cancel()
 
 void Server::activate_task(const void* key)
 {
-    if (key == m_programs.get()) {
-        show_programs();
-        return;
-    }
     for (const auto& view : m_views) {
         if (view.get() != key)
             continue;
@@ -777,8 +812,9 @@ void Server::focus_unmanaged(wlr_surface* surface)
 {
     if (locked())
         return;
-    // The window it belongs to stays active.
-    unfocus_programs();
+    // The window it belongs to stays active. That isn't one of ours.
+    if (View* view = focused_view(); view && !view->surface())
+        view->set_activated(false);
     wlr_seat_keyboard_notify_enter(m_seat, surface, m_keyboard.keycodes, m_keyboard.num_keycodes,
         &m_keyboard.modifiers);
 }
@@ -797,14 +833,12 @@ void Server::focus_view(View* view)
 {
     if (!view || view->minimized())
         return;
-    unfocus_programs();
 
     auto it = std::ranges::find_if(m_views, [view](const auto& v) { return v.get() == view; });
     if (it == m_views.end())
         return;
 
-    wlr_surface* previous = m_seat->keyboard_state.focused_surface;
-    if (previous == view->surface() && !locked())
+    if (has_focus(view) && !locked())
         return;
 
     // Not just the one with keyboard focus: that can be an X11 menu, or
@@ -819,15 +853,19 @@ void Server::focus_view(View* view)
     if (locked())
         return;
 
-    wlr_seat_keyboard_notify_enter(m_seat, view->surface(), m_keyboard.keycodes, m_keyboard.num_keycodes,
-        &m_keyboard.modifiers);
+    // The keys for a window of ours don't go through the seat (see on_key).
+    if (wlr_surface* surface = view->surface())
+        wlr_seat_keyboard_notify_enter(m_seat, surface, m_keyboard.keycodes, m_keyboard.num_keycodes,
+            &m_keyboard.modifiers);
+    else
+        wlr_seat_keyboard_notify_clear_focus(m_seat);
 }
 
 void Server::view_mapped(View* view)
 {
     // Centre new windows (frame included) on the monitor under the pointer,
     // cascading so they do not stack exactly. X11 windows that chose their
-    // own place keep it, if all of the window is on the desktop.
+    // own place keep it, if all of the window is on the desktop, as do ours.
     const wlr_box outer = view->outer_box();
     const bool keep = view->placed_by_client()
         && wlr_output_layout_contains_point(m_output_layout, nullptr, outer.x, outer.y)
@@ -835,8 +873,9 @@ void Server::view_mapped(View* view)
             outer.y + outer.height - 1);
     if (!keep) {
         const wlr_box output = output_box_at(m_cursor->x, m_cursor->y);
-        const int mapped
-            = static_cast<int>(std::ranges::count_if(m_views, [](const auto& v) { return v->mapped(); }));
+        // Among the clients' windows; ours are placed apart.
+        const int mapped = static_cast<int>(
+            std::ranges::count_if(m_views, [](const auto& v) { return v->mapped() && v->surface(); }));
         const int offset = ((mapped - 1) % 8) * 32;
         view->move_to(view->x() + output.x + std::max(0, (output.width - outer.width) / 2 + offset) - outer.x,
             view->y() + output.y + std::max(0, (output.height - outer.height) / 2 + offset) - outer.y);
@@ -855,7 +894,7 @@ void Server::view_unmapped(View* view)
     if (view->minimized())
         view->set_minimized(false); // a remapped window comes back visible
 
-    if (m_seat->keyboard_state.focused_surface == view->surface()) {
+    if (has_focus(view)) {
         wlr_seat_keyboard_notify_clear_focus(m_seat);
         // `view` is unmapped now, so it is skipped.
         focus_topmost();
@@ -868,6 +907,7 @@ void Server::view_destroyed(View* view)
         reset_cursor_mode();
     if (m_frame_view == view)
         m_frame_view = nullptr;
+    m_frame_clicks.forget(view);
     switcher_cancel();
     m_desktop_icons->remove(view);
     std::erase_if(m_views, [view](const auto& v) { return v.get() == view; });

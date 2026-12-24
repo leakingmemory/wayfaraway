@@ -7,7 +7,7 @@
 
 #include "desktop_icons.hpp"
 #include "keyboard.hpp"
-#include "program_manager.hpp"
+#include "shell_view.hpp"
 #include "task_switcher.hpp"
 #include "server.hpp"
 #include "view.hpp"
@@ -191,10 +191,10 @@ void Server::on_key(const wlr_keyboard_key_event& event)
     if (handled)
         return;
 
-    // The launcher is not a client: it gets keys straight from here.
-    if (m_programs_focused) {
+    // A window we draw is not a client: it gets keys straight from here.
+    if (auto* shell = dynamic_cast<ShellView*>(focused_view()); shell && has_focus(shell)) {
         if (pressed)
-            m_programs->key(xkb_state_key_get_one_sym(m_keyboard.xkb_state, xkb_keycode));
+            shell->key(sym);
         return;
     }
     wlr_seat_keyboard_notify_key(m_seat, event.time_msec, event.keycode, event.state);
@@ -227,10 +227,8 @@ bool Server::handle_keybinding(xkb_keysym_t sym, std::uint32_t modifiers)
         switcher_step(-1);
         return true;
     case XKB_KEY_F4:
-        if (m_programs_focused)
-            minimize_programs();
-        else if (!m_views.empty() && m_views.front()->mapped())
-            m_views.front()->close();
+        if (View* view = focused_view())
+            view->close();
         return true;
     default:
         return false;
@@ -242,10 +240,6 @@ bool Server::handle_keybinding(xkb_keysym_t sym, std::uint32_t modifiers)
 void Server::inject_pointer_motion(double x, double y)
 {
     wlr_cursor_warp_closest(m_cursor, nullptr, x, y);
-    if (m_programs_grab) {
-        m_programs->motion(m_cursor->x, m_cursor->y);
-        return;
-    }
     process_cursor_motion(now_msec());
 }
 
@@ -260,11 +254,6 @@ void Server::inject_pointer_button(std::uint32_t button, bool pressed)
     const std::uint32_t time = now_msec();
 
     if (!pressed) {
-        if (m_programs_grab) {
-            m_programs_grab = false;
-            m_programs->release(m_cursor->x, m_cursor->y);
-            return;
-        }
         if (m_cursor_mode != CursorMode::Passthrough) {
             reset_cursor_mode();
             process_cursor_motion(time);
@@ -291,12 +280,6 @@ void Server::inject_pointer_button(std::uint32_t button, bool pressed)
 
     const Hit hit = hit_test(m_cursor->x, m_cursor->y);
     switch (hit.kind) {
-    case Hit::Kind::Programs:
-        if (button == BTN_LEFT)
-            m_programs_grab = m_programs->press(m_cursor->x, m_cursor->y, time);
-        else
-            focus_programs();
-        return;
     case Hit::Kind::Icons:
         if (button == BTN_LEFT)
             m_desktop_icons->press(m_cursor->x, m_cursor->y, time);
@@ -314,31 +297,40 @@ void Server::inject_pointer_button(std::uint32_t button, bool pressed)
 
     View* view = hit.view;
     if (!hit.surface) {
-        if (button == BTN_LEFT)
-            frame_press(view, view->frame_hit(m_cursor->x, m_cursor->y), time);
-        else
-            focus_view(view);
-        return;
-    }
-
-    {
-        focus_view(view);
-        // Alt+drag moves, Alt+right-drag resizes from the nearest corner.
-        if (wlr_keyboard_get_modifiers(&m_keyboard) & WLR_MODIFIER_ALT) {
-            if (button == BTN_LEFT) {
-                begin_interactive(view, false, 0);
-                return;
-            }
-            if (button == BTN_RIGHT) {
-                const wlr_box geo = view->geometry();
-                std::uint32_t edges = 0;
-                edges |= (m_cursor->x - view->x() < geo.width / 2.0) ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
-                edges |= (m_cursor->y - view->y() < geo.height / 2.0) ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
-                begin_interactive(view, true, edges);
-                return;
-            }
+        const retro::FrameHit frame = view->frame_hit(m_cursor->x, m_cursor->y);
+        if (frame.part != retro::FramePart::Client) {
+            if (button == BTN_LEFT)
+                frame_press(view, frame, time);
+            else
+                focus_view(view);
+            return;
         }
     }
+
+    focus_view(view);
+    // Alt+drag moves, Alt+right-drag resizes from the nearest corner.
+    if (wlr_keyboard_get_modifiers(&m_keyboard) & WLR_MODIFIER_ALT) {
+        if (button == BTN_LEFT) {
+            begin_interactive(view, false, 0);
+            return;
+        }
+        if (button == BTN_RIGHT) {
+            const wlr_box geo = view->geometry();
+            std::uint32_t edges = 0;
+            edges |= (m_cursor->x - view->x() < geo.width / 2.0) ? WLR_EDGE_LEFT : WLR_EDGE_RIGHT;
+            edges |= (m_cursor->y - view->y() < geo.height / 2.0) ? WLR_EDGE_TOP : WLR_EDGE_BOTTOM;
+            begin_interactive(view, true, edges);
+            return;
+        }
+    }
+
+    if (auto* shell = dynamic_cast<ShellView*>(view)) {
+        if (button == BTN_LEFT)
+            shell->press(m_cursor->x - shell->x(), m_cursor->y - shell->y(), time);
+        return;
+    }
+    if (!hit.surface)
+        return; // the inside of a frame that the client has yet to fill
 
     wlr_seat_pointer_notify_button(m_seat, time, button, WL_POINTER_BUTTON_STATE_PRESSED);
     wlr_seat_pointer_notify_frame(m_seat);
@@ -348,8 +340,9 @@ void Server::inject_pointer_axis(wl_pointer_axis axis, double value, int value12
 {
     if (locked())
         return;
-    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && hit_test(m_cursor->x, m_cursor->y).kind == Hit::Kind::Programs) {
-        m_programs->scroll(m_cursor->x, m_cursor->y, value);
+    if (auto* shell = dynamic_cast<ShellView*>(hit_test(m_cursor->x, m_cursor->y).view)) {
+        if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL)
+            shell->scroll(value);
         return;
     }
     wlr_seat_pointer_notify_axis(m_seat, now_msec(), axis, value, value120, WL_POINTER_AXIS_SOURCE_WHEEL,
@@ -490,10 +483,6 @@ Server::Hit Server::hit_test(double lx, double ly) const
     }
 
     for (wlr_scene_tree* tree = node->parent; tree; tree = tree->node.parent) {
-        if (tree == m_programs->tree()) {
-            hit.kind = Hit::Kind::Programs;
-            return hit;
-        }
         if (tree == m_desktop_icons->tree()) {
             hit.kind = Hit::Kind::Icons;
             return hit;
@@ -506,7 +495,7 @@ Server::Hit Server::hit_test(double lx, double ly) const
             return hit;
         }
         // Only View roots carry data. A buffer that is not a surface is the
-        // window frame.
+        // window frame, or the inside of a window we draw.
         if (tree->node.data) {
             hit.kind = Hit::Kind::View;
             hit.view = static_cast<View*>(tree->node.data);
@@ -521,7 +510,7 @@ Server::Hit Server::hit_test(double lx, double ly) const
 
 void Server::begin_interactive(View* view, bool resize, std::uint32_t edges)
 {
-    if (locked() || view->surface() != m_seat->keyboard_state.focused_surface)
+    if (locked() || !has_focus(view))
         return;
 
     m_grabbed_view = view;
@@ -568,13 +557,13 @@ void Server::process_cursor_resize()
     int bottom = m_grab_geobox.y + m_grab_geobox.height;
 
     if (m_resize_edges & WLR_EDGE_TOP)
-        top = std::min(static_cast<int>(border_y), bottom - 1);
+        top = std::min(static_cast<int>(border_y), bottom - view->min_height());
     else if (m_resize_edges & WLR_EDGE_BOTTOM)
-        bottom = std::max(static_cast<int>(border_y), top + 1);
+        bottom = std::max(static_cast<int>(border_y), top + view->min_height());
     if (m_resize_edges & WLR_EDGE_LEFT)
-        left = std::min(static_cast<int>(border_x), right - 1);
+        left = std::min(static_cast<int>(border_x), right - view->min_width());
     else if (m_resize_edges & WLR_EDGE_RIGHT)
-        right = std::max(static_cast<int>(border_x), left + 1);
+        right = std::max(static_cast<int>(border_x), left + view->min_width());
 
     const wlr_box geo = view->geometry();
     view->move_resize(left - geo.x, top - geo.y, right - left, bottom - top);

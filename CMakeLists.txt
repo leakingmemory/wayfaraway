@@ -102,6 +102,7 @@ add_executable(wayfaraway
     src/desktop_entry.cpp
     src/icon_loader.cpp
     src/desktop_icons.cpp
+    src/shell_view.cpp
     src/program_manager.cpp
     src/task_switcher.cpp
     src/lock_screen.cpp
@@ -180,8 +181,8 @@ target_link_libraries(wayfaraway PRIVATE
 )
 
 # Unit tests of the parts that work without a compositor: `ctest --test-dir
-# build`. frame_test's checks are static_asserts as well, so a build that
-# succeeds has passed them.
+# build`. The checks of frame_test, icon_grid_test and placement_test are
+# static_asserts as well, so a build that succeeds has passed them.
 option(WAYFARAWAY_TESTS "Build the unit tests" ON)
 if(WAYFARAWAY_TESTS)
     enable_testing()
@@ -198,6 +199,39 @@ if(WAYFARAWAY_TESTS)
         PkgConfig::PANGO
     )
     add_test(NAME frame COMMAND frame_test)
+
+    add_executable(icon_grid_test tests/icon_grid_test.cpp)
+    target_include_directories(icon_grid_test PRIVATE src)
+    target_link_libraries(icon_grid_test PRIVATE wayfaraway_warnings)
+    add_test(NAME icon_grid COMMAND icon_grid_test)
+
+    add_executable(placement_test tests/placement_test.cpp)
+    target_include_directories(placement_test PRIVATE src)
+    # For the wlroots and cairo headers only.
+    target_compile_definitions(placement_test PRIVATE WLR_USE_UNSTABLE)
+    target_link_libraries(placement_test PRIVATE
+        wayfaraway_warnings
+        PkgConfig::WLROOTS
+        PkgConfig::WAYLAND
+        PkgConfig::XKB
+        PkgConfig::PIXMAN
+        PkgConfig::PANGO
+    )
+    add_test(NAME placement COMMAND placement_test)
+
+    # Uses wlroots' headless backend, and so has checks at run time only.
+    add_executable(cairo_buffer_test tests/cairo_buffer_test.cpp)
+    target_include_directories(cairo_buffer_test PRIVATE src)
+    target_compile_definitions(cairo_buffer_test PRIVATE WLR_USE_UNSTABLE)
+    target_link_libraries(cairo_buffer_test PRIVATE
+        wayfaraway_warnings
+        PkgConfig::WLROOTS
+        PkgConfig::WAYLAND
+        PkgConfig::XKB
+        PkgConfig::PIXMAN
+        PkgConfig::PANGO
+    )
+    add_test(NAME cairo_buffer COMMAND cairo_buffer_test)
 
     add_executable(keyboard_test tests/keyboard_test.cpp src/keyboard.cpp)
     target_include_directories(keyboard_test PRIVATE src)

@@ -32,6 +32,12 @@ public:
     }
 
     void reset() { m_target = nullptr; }
+    // Before `target` is destroyed: another one may get its address.
+    void forget(const void* target)
+    {
+        if (m_target == target)
+            m_target = nullptr;
+    }
 
 private:
     const void* m_target = nullptr;

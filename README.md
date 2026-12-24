@@ -25,11 +25,13 @@ on a lock screen.
   - **Window frames:** apps that accept server-side decorations (foot, Qt,
     Firefox, Alacritty and others) get the retro frame. Apps that draw their
     own title bars, as most GTK apps do, keep theirs.
-  - **Launcher:** the **Programs** window lists every application from the
-    XDG `.desktop` files, sorted into groups by category (Accessories,
-    Internet, Office and so on). One group is open as an inner window; the
-    others are icons along the bottom. It reloads by itself when applications
-    are installed or removed.
+  - **Launcher:** the **Programs** window has an icon for every group of
+    applications (Accessories, Internet, Office and so on). They come from the
+    XDG `.desktop` files, sorted by category. Double-clicking a group opens it
+    as a window of its own, and any number of them can be open at once. These
+    windows move, resize, maximize, minimize and take part in Alt+Tab like any
+    other. They follow by themselves when applications are installed or
+    removed; a group's window closes when its last application goes.
   - **Minimized windows:** these become captioned icons along the bottom of the
     desktop.
 - **Multiple monitors.** With `/multimon`, each client monitor becomes its own
@@ -274,7 +276,7 @@ wayfaraway only when it is rebuilt against a newer FreeRDP release.
 | Ctrl+Esc              | Same as Super              |
 | Alt+Tab               | Switch tasks: hold Alt, press Tab to move, release to switch |
 | Alt+Shift+Tab         | Switch tasks, backwards    |
-| Alt+F4                | Close window               |
+| Alt+F4                | Close window (Programs is minimized instead) |
 | Ctrl+Alt+L            | Lock                       |
 | Alt+drag / right-drag | Move / resize window       |
 
@@ -288,6 +290,14 @@ session. With mstsc, set *Apply Windows key combinations* to *On the remote
 computer*, or use full screen. xfreerdp passes them on while it has the
 keyboard grabbed (in full screen, or with `+grab-keyboard`).
 
+In Programs and the group windows:
+
+| Keys                  | Action                     |
+|-----------------------|----------------------------|
+| Arrows, Home, End     | Select an icon             |
+| Enter                 | Open the selected group, or start the selected program |
+| Tab / Shift+Tab       | Go to the next / previous open group window, or Programs |
+
 With the mouse:
 
 | Action | Where |
@@ -296,15 +306,17 @@ With the mouse:
 | Resize | Drag the border; the notched corners resize both ways |
 | Maximize / restore | Double-click the title bar, or the ▲ button |
 | Minimize | The ▼ button. Double-click the desktop icon to restore |
-| Close | Double-click the control-menu box (top left) |
-| Launch | Double-click a program in Programs, or select it and press Enter |
-| Switch group | Double-click a group icon, or press Tab |
+| Close | Double-click the control-menu box (top left). Programs is minimized instead |
+| Open a group | Double-click it in Programs. If it is already open, its window comes to the front |
+| Launch | Double-click a program in its group's window |
 
 ## Status / next steps
 
 - The shell is deliberately minimal. There are no menus (so the control-menu
   box has no menu), no taskbar beyond Alt+Tab, and nothing to edit groups. Programs always
   sorts apps into category groups.
+- Which group windows are open, and where, is forgotten when the compositor
+  restarts. Their scrollbars can be clicked but not dragged.
 
 - Clients that support neither RemoteFX nor NSCodec are refused. Planar/raw
   bitmap fallback and GFX/H.264 are still to come.

@@ -3,408 +3,218 @@
 #include <algorithm>
 #include <map>
 
-#include "cairo_buffer.hpp"
+#include "frame.hpp"
 #include "icon_loader.hpp"
+#include "placement.hpp"
 #include "retro_theme.hpp"
+#include "server.hpp"
 
 namespace wfa {
 
 namespace {
 
-constexpr const char* window_title = "Programs";
-constexpr retro::FrameButtons window_buttons{ true, true, false };
-constexpr retro::FrameButtons group_buttons{ false, false, false };
+constexpr const char* other_group = "Other";
 
-constexpr int margin = 8;
-constexpr int cell_width = 76;
-constexpr int cell_height = 70;
-constexpr int group_cell_height = 64;
-constexpr int icon_size = 32;
-constexpr int scrollbar_width = 16;
-
-bool contains(const wlr_box& box, double x, double y)
+// A window around a grid of this size, at the origin.
+constexpr wlr_box window_around(IconGrid::Size grid)
 {
-    return x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
-}
-
-wlr_box inset_frame(const wlr_box& outer)
-{
-    return { outer.x + retro::frame_left, outer.y + retro::frame_top,
-        outer.width - retro::frame_left - retro::frame_right, outer.height - retro::frame_top - retro::frame_bottom };
-}
-
-int ceil_div(int a, int b)
-{
-    return b > 0 ? (a + b - 1) / b : 0;
+    wlr_box outer = frame::outer_box({ 0, 0, grid.width, grid.height }, true);
+    outer.x = outer.y = 0;
+    return outer;
 }
 
 } // namespace
 
-ProgramManager::ProgramManager(wlr_scene_tree* parent, IconLoader& icons, Launch launch)
-    : m_icons(icons)
-    , m_launch(std::move(launch))
-    , m_tree(wlr_scene_tree_create(parent))
-    , m_buffer(wlr_scene_buffer_create(m_tree, nullptr))
+std::vector<ProgramGroup> group_programs(const std::vector<DesktopEntry>& entries)
 {
+    std::map<std::string, std::vector<DesktopEntry>> by_name;
+    for (const auto& entry : entries)
+        by_name[entry.group()].push_back(entry);
+
+    std::vector<ProgramGroup> groups;
+    for (auto& [name, programs] : by_name)
+        groups.push_back({ name, std::move(programs) });
+    std::ranges::stable_partition(groups, [](const ProgramGroup& group) { return group.name != other_group; });
+    return groups;
 }
 
-ProgramManager::~ProgramManager()
+// --- Icon grids -------------------------------------------------------------------
+
+void IconGridView::set_items(std::vector<Item> items)
 {
-    wlr_scene_node_destroy(&m_tree->node);
-}
-
-void ProgramManager::set_entries(std::vector<DesktopEntry> entries)
-{
-    const std::string current = m_current < m_groups.size() ? m_groups[m_current].name : std::string{};
-
-    m_entries = std::move(entries);
-    std::map<std::string, Group> groups;
-    for (const auto& entry : m_entries) {
-        Group& group = groups[entry.group()];
-        group.name = entry.group();
-        group.programs.push_back(&entry); // m_entries is already sorted by name
+    int selected = -1;
+    if (m_grid.selected() >= 0) {
+        const auto it = std::ranges::find(items, m_items[m_grid.selected()].id, &Item::id);
+        if (it != items.end())
+            selected = static_cast<int>(it - items.begin());
     }
-
-    // Alphabetical, with the catch-all group last.
-    m_groups.clear();
-    for (auto& [name, group] : groups) {
-        if (name != "Other")
-            m_groups.push_back(std::move(group));
-    }
-    if (auto other = groups.find("Other"); other != groups.end())
-        m_groups.push_back(std::move(other->second));
-
-    auto it = std::ranges::find_if(m_groups, [&](const Group& g) { return g.name == current; });
-    m_current = it == m_groups.end() ? 0 : static_cast<std::size_t>(it - m_groups.begin());
-    m_selected_group_icon = -1;
+    m_items = std::move(items);
+    m_grid.set_count(static_cast<int>(m_items.size()), selected);
     m_clicks.reset();
-    clamp_scroll();
-    render();
+    repaint();
 }
 
-void ProgramManager::place(wlr_box area)
+void IconGridView::press(double x, double y, std::uint32_t time_msec)
 {
-    if (!m_placed) {
-        m_width = std::clamp(area.width - 40, 320, 600);
-        m_height = std::clamp(area.height - 60, 240, 440);
-        m_x = area.x + (area.width - m_width) / 2;
-        m_y = area.y + (area.height - m_height) / 3;
-        m_placed = true;
-    } else {
-        // Keep enough of the title bar on screen to drag it back.
-        m_x = std::clamp(m_x, area.x - m_width + 80, area.x + area.width - 80);
-        m_y = std::clamp(m_y, area.y, area.y + area.height - retro::frame_top);
-    }
-    wlr_scene_node_set_position(&m_tree->node, m_x, m_y);
-    render();
-}
-
-void ProgramManager::set_visible(bool visible)
-{
-    m_visible = visible;
-    m_dragging = false;
-    wlr_scene_node_set_enabled(&m_tree->node, visible);
-}
-
-void ProgramManager::set_active(bool active)
-{
-    if (active == m_active)
+    if (m_grid.press_scrollbar(x, y)) {
+        m_clicks.reset();
+        repaint();
         return;
-    m_active = active;
-    render();
-}
-
-void ProgramManager::raise()
-{
-    wlr_scene_node_raise_to_top(&m_tree->node);
-}
-
-std::vector<std::size_t> ProgramManager::other_groups() const
-{
-    std::vector<std::size_t> others;
-    for (std::size_t i = 0; i < m_groups.size(); ++i) {
-        if (i != m_current)
-            others.push_back(i);
-    }
-    return others;
-}
-
-ProgramManager::Layout ProgramManager::layout() const
-{
-    Layout l;
-    l.client = inset_frame({ 0, 0, m_width, m_height });
-
-    const int others = static_cast<int>(other_groups().size());
-    const int per_row = std::max(1, (l.client.width - 2 * margin) / cell_width);
-    const int icon_rows = ceil_div(others, per_row);
-    const int icons_height = icon_rows * group_cell_height;
-
-    l.group = { l.client.x + margin, l.client.y + margin, l.client.width - 2 * margin,
-        l.client.height - 2 * margin - icons_height - (icon_rows ? margin / 2 : 0) };
-    l.group_icons = { l.client.x + margin, l.group.y + l.group.height + margin / 2, l.client.width - 2 * margin,
-        icons_height };
-
-    const wlr_box inner = inset_frame(l.group);
-    const int count = m_current < m_groups.size() ? static_cast<int>(m_groups[m_current].programs.size()) : 0;
-
-    l.programs = inner;
-    l.columns = std::max(1, inner.width / cell_width);
-    l.content_height = ceil_div(count, l.columns) * cell_height + margin;
-    if (l.content_height > inner.height) {
-        // Too many to fit: make room for a scrollbar.
-        l.scrollbar = { inner.x + inner.width - scrollbar_width, inner.y, scrollbar_width, inner.height };
-        l.programs.width -= scrollbar_width;
-        l.columns = std::max(1, l.programs.width / cell_width);
-        l.content_height = ceil_div(count, l.columns) * cell_height + margin;
-    }
-    return l;
-}
-
-void ProgramManager::clamp_scroll()
-{
-    if (m_current >= m_groups.size())
-        return;
-    const Layout l = layout();
-    Group& group = m_groups[m_current];
-    group.scroll = std::clamp(group.scroll, 0, std::max(0, l.content_height - l.programs.height));
-}
-
-void ProgramManager::scroll_to_selected()
-{
-    if (m_current >= m_groups.size() || m_groups[m_current].selected < 0)
-        return;
-    const Layout l = layout();
-    Group& group = m_groups[m_current];
-    const int top = margin / 2 + (group.selected / l.columns) * cell_height;
-    if (top < group.scroll)
-        group.scroll = top;
-    else if (top + cell_height > group.scroll + l.programs.height)
-        group.scroll = top + cell_height - l.programs.height;
-    clamp_scroll();
-}
-
-void ProgramManager::open_group(std::size_t index)
-{
-    if (index >= m_groups.size())
-        return;
-    m_current = index;
-    m_selected_group_icon = -1;
-    clamp_scroll();
-    render();
-}
-
-void ProgramManager::launch_selected()
-{
-    if (m_current >= m_groups.size())
-        return;
-    const Group& group = m_groups[m_current];
-    if (group.selected >= 0 && group.selected < static_cast<int>(group.programs.size()) && m_launch)
-        m_launch(*group.programs[group.selected]);
-}
-
-void ProgramManager::render()
-{
-    if (!m_placed)
-        return;
-    const Layout l = layout();
-
-    CairoBuffer::show(m_buffer, m_width, m_height, [&](cairo_t* cr) {
-        retro::paint_frame(cr, m_width, m_height, window_title, m_active, false, window_buttons, &retro::face);
-
-        if (m_groups.empty()) {
-            retro::paint_label(cr, "No applications found", m_width / 2.0, l.client.y + l.client.height / 2.0 - 8,
-                l.client.width - 2 * margin, false);
-            return;
-        }
-
-        // The open group: an inner window holding program icons.
-        const Group& group = m_groups[m_current];
-        cairo_save(cr);
-        cairo_translate(cr, l.group.x, l.group.y);
-        retro::paint_frame(cr, l.group.width, l.group.height, group.name, m_active, false, group_buttons,
-            &retro::workspace);
-        cairo_restore(cr);
-
-        cairo_save(cr);
-        cairo_rectangle(cr, l.programs.x, l.programs.y, l.programs.width, l.programs.height);
-        cairo_clip(cr);
-        const int x0 = l.programs.x + (l.programs.width - l.columns * cell_width) / 2;
-        for (std::size_t i = 0; i < group.programs.size(); ++i) {
-            const int x = x0 + static_cast<int>(i % l.columns) * cell_width;
-            const int y = l.programs.y + margin / 2 + static_cast<int>(i / l.columns) * cell_height - group.scroll;
-            if (y + cell_height < l.programs.y || y > l.programs.y + l.programs.height)
-                continue;
-            const DesktopEntry& entry = *group.programs[i];
-            retro::paint_icon(cr, m_icons.get(entry.icon, icon_size), x + (cell_width - icon_size) / 2.0, y + 4,
-                icon_size);
-            retro::paint_label(cr, entry.name, x + cell_width / 2.0, y + icon_size + 8, cell_width - 4,
-                static_cast<int>(i) == group.selected);
-        }
-        cairo_restore(cr);
-
-        if (l.scrollbar.width > 0) {
-            const wlr_box& sb = l.scrollbar;
-            retro::fill(cr, sb.x, sb.y, sb.width, sb.height, retro::face);
-            retro::paint_arrow_button(cr, sb.x, sb.y, scrollbar_width, true);
-            retro::paint_arrow_button(cr, sb.x, sb.y + sb.height - scrollbar_width, scrollbar_width, false);
-            const int track = sb.height - 2 * scrollbar_width;
-            const int max_scroll = std::max(1, l.content_height - l.programs.height);
-            const int thumb = std::max(12, track * l.programs.height / std::max(1, l.content_height));
-            const int thumb_y = sb.y + scrollbar_width + (track - thumb) * group.scroll / max_scroll;
-            retro::fill(cr, sb.x, thumb_y, scrollbar_width, thumb, retro::face);
-            retro::bevel(cr, sb.x, thumb_y, scrollbar_width, thumb, true);
-        }
-
-        // The other groups, as icons.
-        const auto others = other_groups();
-        const int per_row = std::max(1, l.group_icons.width / cell_width);
-        for (std::size_t j = 0; j < others.size(); ++j) {
-            const int x = l.group_icons.x + static_cast<int>(j % per_row) * cell_width;
-            const int y = l.group_icons.y + static_cast<int>(j / per_row) * group_cell_height;
-            retro::paint_icon(cr, m_icons.group_icon(icon_size), x + (cell_width - icon_size) / 2.0, y + 2, icon_size);
-            retro::paint_label(cr, m_groups[others[j]].name, x + cell_width / 2.0, y + icon_size + 6, cell_width - 4,
-                static_cast<int>(others[j]) == m_selected_group_icon);
-        }
-    });
-}
-
-bool ProgramManager::press(double lx, double ly, std::uint32_t time_msec)
-{
-    if (!m_visible)
-        return false;
-    if (on_focus)
-        on_focus();
-
-    const double x = lx - m_x;
-    const double y = ly - m_y;
-    const retro::FrameHit hit = retro::hit_test_frame(m_width, m_height, x, y, window_buttons, false);
-    switch (hit.part) {
-    case retro::FramePart::Control:
-        // Double-clicking the control box closes a window; here it minimizes,
-        // since the launcher is always there.
-        if (m_clicks.click(this, 1, time_msec, lx, ly) && on_minimize)
-            on_minimize();
-        return false;
-    case retro::FramePart::Minimize:
-        if (on_minimize)
-            on_minimize();
-        return false;
-    case retro::FramePart::Title:
-    case retro::FramePart::Edge:
-        m_dragging = true;
-        m_drag_x = lx - m_x;
-        m_drag_y = ly - m_y;
-        return true;
-    case retro::FramePart::Client:
-        break;
-    default:
-        return false;
     }
 
-    if (m_groups.empty())
-        return false;
-    const Layout l = layout();
-    Group& group = m_groups[m_current];
-
-    if (l.scrollbar.width > 0 && contains(l.scrollbar, x, y)) {
-        if (y < l.scrollbar.y + scrollbar_width)
-            group.scroll -= cell_height;
-        else if (y >= l.scrollbar.y + l.scrollbar.height - scrollbar_width)
-            group.scroll += cell_height;
-        else
-            group.scroll += (y < l.scrollbar.y + l.scrollbar.height / 2.0) ? -l.programs.height : l.programs.height;
-        clamp_scroll();
-        render();
-        return false;
+    const int index = m_grid.index_at(x, y);
+    if (index != m_grid.selected()) {
+        m_grid.select(index);
+        repaint();
     }
-
-    if (contains(l.programs, x, y)) {
-        const int x0 = l.programs.x + (l.programs.width - l.columns * cell_width) / 2;
-        const int col = static_cast<int>(x - x0) / cell_width;
-        const int row = static_cast<int>(y - l.programs.y - margin / 2 + group.scroll) / cell_height;
-        const int index = row * l.columns + col;
-        const bool hit_cell = x >= x0 && col < l.columns && index >= 0 && index < static_cast<int>(group.programs.size());
-        group.selected = hit_cell ? index : -1;
-        m_selected_group_icon = -1;
-        render();
-        if (hit_cell && m_clicks.click(group.programs[index], 2, time_msec, lx, ly))
-            launch_selected();
-        return false;
-    }
-
-    if (contains(l.group_icons, x, y)) {
-        const auto others = other_groups();
-        const int per_row = std::max(1, l.group_icons.width / cell_width);
-        const int col = static_cast<int>(x - l.group_icons.x) / cell_width;
-        const int row = static_cast<int>(y - l.group_icons.y) / group_cell_height;
-        const std::size_t j = static_cast<std::size_t>(row * per_row + col);
-        if (col < per_row && j < others.size()) {
-            m_selected_group_icon = static_cast<int>(others[j]);
-            render();
-            if (m_clicks.click(&m_groups[others[j]], 3, time_msec, lx, ly))
-                open_group(others[j]);
-        }
-    }
-    return false;
+    if (m_clicks.click(index < 0 ? nullptr : this, index, time_msec, x, y))
+        activate(static_cast<std::size_t>(index));
 }
 
-void ProgramManager::motion(double lx, double ly)
+void IconGridView::scroll(double delta)
 {
-    if (!m_dragging)
-        return;
-    m_x = static_cast<int>(lx - m_drag_x);
-    m_y = static_cast<int>(ly - m_drag_y);
-    wlr_scene_node_set_position(&m_tree->node, m_x, m_y);
-}
-
-void ProgramManager::release(double lx, double ly)
-{
-    m_dragging = false;
-}
-
-void ProgramManager::scroll(double lx, double ly, double delta)
-{
-    if (m_groups.empty())
-        return;
     // One notch (15 units) scrolls half a row.
-    m_groups[m_current].scroll += static_cast<int>(delta / 15.0 * cell_height / 2);
-    clamp_scroll();
-    render();
+    const int before = m_grid.scroll();
+    m_grid.scroll_by(static_cast<int>(delta / 15.0 * IconGrid::cell_height / 2));
+    if (m_grid.scroll() != before)
+        repaint();
 }
 
-void ProgramManager::key(xkb_keysym_t sym)
+void IconGridView::key(xkb_keysym_t sym)
 {
-    if (m_groups.empty())
-        return;
-    Group& group = m_groups[m_current];
-    const int count = static_cast<int>(group.programs.size());
-    const int columns = layout().columns;
-    int selected = group.selected;
-
+    using Move = IconGrid::Move;
     switch (sym) {
     case XKB_KEY_Return:
     case XKB_KEY_KP_Enter:
-        launch_selected();
+        if (m_grid.selected() >= 0)
+            activate(static_cast<std::size_t>(m_grid.selected()));
         return;
-    case XKB_KEY_Tab:
-        open_group((m_current + 1) % m_groups.size());
-        return;
-    case XKB_KEY_ISO_Left_Tab:
-        open_group((m_current + m_groups.size() - 1) % m_groups.size());
-        return;
-    case XKB_KEY_Left: selected = selected < 0 ? 0 : selected - 1; break;
-    case XKB_KEY_Right: selected = selected < 0 ? 0 : selected + 1; break;
-    case XKB_KEY_Up: selected = selected < 0 ? 0 : selected - columns; break;
-    case XKB_KEY_Down: selected = selected < 0 ? 0 : selected + columns; break;
-    case XKB_KEY_Home: selected = 0; break;
-    case XKB_KEY_End: selected = count - 1; break;
+    case XKB_KEY_Tab: m_server.cycle_launcher(this, 1); return;
+    case XKB_KEY_ISO_Left_Tab: m_server.cycle_launcher(this, -1); return;
+    case XKB_KEY_Left: m_grid.move(Move::Left); break;
+    case XKB_KEY_Right: m_grid.move(Move::Right); break;
+    case XKB_KEY_Up: m_grid.move(Move::Up); break;
+    case XKB_KEY_Down: m_grid.move(Move::Down); break;
+    case XKB_KEY_Home: m_grid.move(Move::First); break;
+    case XKB_KEY_End: m_grid.move(Move::Last); break;
     default: return;
     }
-    if (count == 0)
+    repaint();
+}
+
+void IconGridView::paint(cairo_t* cr, int width, int height)
+{
+    retro::fill(cr, 0, 0, width, height, retro::workspace);
+    if (m_items.empty()) {
+        retro::paint_label(cr, empty_text(), width / 2.0, height / 2.0 - 8, width - 2 * IconGrid::margin, false);
         return;
-    group.selected = std::clamp(selected, 0, count - 1);
-    scroll_to_selected();
-    render();
+    }
+
+    const IconGrid::Rect view = m_grid.view();
+    cairo_save(cr);
+    cairo_rectangle(cr, view.x, view.y, view.width, view.height);
+    cairo_clip(cr);
+    for (int i = 0; i < m_grid.count(); ++i) {
+        if (!m_grid.visible(i))
+            continue;
+        const IconGrid::Rect cell = m_grid.cell(i);
+        retro::paint_icon(cr, icon(static_cast<std::size_t>(i)), cell.x + (cell.width - icon_size) / 2.0, cell.y + 4,
+            icon_size);
+        retro::paint_label(cr, m_items[i].label, cell.x + cell.width / 2.0, cell.y + icon_size + 8, cell.width - 4,
+            i == m_grid.selected());
+    }
+    cairo_restore(cr);
+
+    if (m_grid.scrolls()) {
+        const IconGrid::Rect bar = m_grid.scrollbar();
+        const IconGrid::Rect thumb = m_grid.thumb();
+        retro::fill(cr, bar.x, bar.y, bar.width, bar.height, retro::face);
+        retro::paint_arrow_button(cr, bar.x, bar.y, bar.width, true);
+        retro::paint_arrow_button(cr, bar.x, bar.y + bar.height - bar.width, bar.width, false);
+        retro::bevel(cr, thumb.x, thumb.y, thumb.width, thumb.height, true);
+    }
+}
+
+// --- Programs ---------------------------------------------------------------------
+
+ProgramsView::ProgramsView(Server& server, IconLoader& icons, OpenGroup open_group)
+    : IconGridView(server, "Programs")
+    , m_icons(icons)
+    , m_open_group(std::move(open_group))
+{
+}
+
+void ProgramsView::set_groups(const std::vector<ProgramGroup>& groups)
+{
+    m_groups.clear();
+    std::vector<Item> items;
+    for (const auto& group : groups) {
+        m_groups.push_back(group.name);
+        items.push_back({ group.name, group.name });
+    }
+    set_items(std::move(items));
+}
+
+wlr_box ProgramsView::initial_box(std::size_t groups, wlr_box monitor)
+{
+    wlr_box box = window_around(IconGrid::size_for(static_cast<int>(groups), 5, 5, 2, 4));
+    box.x = monitor.x + (monitor.width - box.width) / 2;
+    box.y = monitor.y + (monitor.height - box.height) / 3;
+    return placement::keep_inside(box, monitor);
+}
+
+void ProgramsView::close()
+{
+    m_server.minimize_view(this);
+}
+
+cairo_surface_t* ProgramsView::icon(std::size_t)
+{
+    return m_icons.group_icon(icon_size);
+}
+
+void ProgramsView::activate(std::size_t index)
+{
+    m_open_group(m_groups[index]);
+}
+
+// --- A group ----------------------------------------------------------------------
+
+GroupView::GroupView(Server& server, IconLoader& icons, Launch launch, const ProgramGroup& group)
+    : IconGridView(server, group.name)
+    , m_icons(icons)
+    , m_launch(std::move(launch))
+{
+    set_programs(group.programs);
+}
+
+void GroupView::set_programs(std::vector<DesktopEntry> programs)
+{
+    m_programs = std::move(programs);
+    std::vector<Item> items;
+    for (const auto& program : m_programs)
+        items.push_back({ program.id, program.name });
+    set_items(std::move(items));
+}
+
+wlr_box GroupView::initial_size(std::size_t programs)
+{
+    return window_around(IconGrid::size_for(static_cast<int>(programs), 3, 5, 2, 4));
+}
+
+void GroupView::close()
+{
+    destroy();
+}
+
+cairo_surface_t* GroupView::icon(std::size_t index)
+{
+    return m_icons.get(m_programs[index].icon, icon_size);
+}
+
+void GroupView::activate(std::size_t index)
+{
+    m_launch(m_programs[index]);
 }
 
 } // namespace wfa
